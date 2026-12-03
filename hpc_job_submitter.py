@@ -10,13 +10,15 @@ that is easier to reason about, extend and test.
 
 from __future__ import annotations
 
+import difflib
 import os
+import re
 import subprocess
 import sys
 import textwrap
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
@@ -52,7 +54,7 @@ USAGE_TEXT = textwrap.dedent(
             {BLUE}-q{NC}, {BLUE}--queue{NC} [cue]
                     set the cue for the job, default is pqph
             {BLUE}-c{NC}, {BLUE}--cores{NC} [cores]
-                    sets the number of cores, 8 is set as default
+                    sets the number of cores, 12 is set as default
             {BLUE}-m{NC}, {BLUE}--memory{NC} [memory]
                     sets the quantity of memory to use (MB or GB)
             {BLUE}-w{NC}, {BLUE}--walltime{NC} [walltime]
@@ -80,7 +82,7 @@ USAGE_TEXT = textwrap.dedent(
                             work ID (e.g. '7197851')
                     prints the log of the jobs sent
             {BLUE}-r{NC}, {BLUE}--dry-run{NC}
-                    show the qsub command instead of submitting
+                    show the proposed changes and qsub command without writing or submitting
             {BLUE}--show-summary{NC}
                     print a short job overview even in quiet mode
             {BLUE}-h{NC}, {BLUE}--help{NC}
@@ -138,7 +140,7 @@ class Paths:
 
 @dataclass(frozen=True)
 class SubmitSettings:
-    """Mutable job configuration shared across the workflow."""
+    """Immutable job configuration shared across the workflow."""
 
     queue: str = "pqph"
     cores: int = 12
@@ -153,6 +155,21 @@ class SubmitSettings:
     dry_run: bool = False
     show_summary: bool = False
     whitestripes: str = ""
+
+    def validate(self) -> None:
+        """Reject invalid or unsafe values before preparation or submission."""
+        if self.cores <= 0 or self.memory_mb <= 0:
+            raise ValueError("Cores and memory must be positive")
+        if self.maxdisk_mb is not None and self.maxdisk_mb <= 0:
+            raise ValueError("Maxdisk must be positive")
+        if not re.fullmatch(r"[A-Za-z0-9_.@-]+", self.queue):
+            raise ValueError("Invalid PBS queue name")
+        if not re.fullmatch(r"[0-9]+:[0-5][0-9]:[0-5][0-9]", self.walltime):
+            raise ValueError("Walltime must be H+:MM:SS")
+        if self.gaussian_version is not None and not re.fullmatch(
+            r"[A-Za-z0-9_.-]+", self.gaussian_version
+        ):
+            raise ValueError("Invalid Gaussian version")
 
     def summary(self) -> str:
         parts = [
@@ -171,8 +188,8 @@ class SubmitSettings:
         updated = replace(
             self,
             queue=preset.queue or self.queue,
-            cores=preset.cores or self.cores,
-            memory_mb=preset.memory_mb or self.memory_mb,
+            cores=preset.cores,
+            memory_mb=preset.memory_mb,
             walltime=preset.walltime or self.walltime,
             gaussian_version=preset.gaussian_version,
             maxdisk_mb=preset.maxdisk_mb,
@@ -278,17 +295,20 @@ class PresetManager:
         self.paths = paths
 
     def iter_presets(self) -> Iterable[Tuple[int, Preset]]:
-        with self.paths.presets_file.open() as handle:
-            sequence_index = 1
-            for _, raw_line in enumerate(handle, start=1):
-                line = raw_line.strip()
-                if not line or line.startswith("##"):
-                    continue
-                try:
-                    yield sequence_index, Preset.from_line(line)
-                    sequence_index += 1
-                except ValueError:
-                    continue
+        try:
+            content = self.paths.presets_file.read_text()
+        except FileNotFoundError:
+            content = DEFAULT_PRESET_TEMPLATE
+        sequence_index = 1
+        for raw_line in content.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("##"):
+                continue
+            try:
+                yield sequence_index, Preset.from_line(line)
+                sequence_index += 1
+            except ValueError:
+                continue
 
     def show_presets(self) -> None:
         for idx, preset in self.iter_presets():
@@ -303,6 +323,12 @@ class PresetManager:
             )
 
     def open_editor(self) -> None:
+        self.paths.bin_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            with self.paths.presets_file.open("x") as handle:
+                handle.write(DEFAULT_PRESET_TEMPLATE)
+        except FileExistsError:
+            pass
         editor = os.environ.get("EDITOR", "vi")
         subprocess.call([editor, str(self.paths.presets_file)])
 
@@ -319,42 +345,98 @@ class PresetManager:
 # --------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class PreparedInput:
+    """A read-only input snapshot and the exact bytes proposed for application."""
+
+    path: Path
+    original: bytes
+    proposed: bytes
+
+    def check_unchanged(self) -> None:
+        if self.path.read_bytes() != self.original:
+            raise ValueError(f"Input changed after preparation: {self.path}")
+
+    def apply(self) -> None:
+        self.check_unchanged()
+        if self.original != self.proposed:
+            self.path.write_bytes(self.proposed)
+
+
 class GaussianInputCorrector:
-    """Apply the input file adjustments previously performed via sed."""
+    """Prepare a byte-preserving correction for a single Gaussian input step."""
+
+    _directive = re.compile(rb"^[ \t]*%(mem|nprocshared|chk)[ \t]*=", re.I)
+    _maxdisk_key = re.compile(rb"(?<![A-Za-z0-9_])maxdisk[ \t]*=", re.I)
+    _maxdisk_value = re.compile(
+        rb"(?<![A-Za-z0-9_])maxdisk[ \t]*=[ \t]*[0-9]+[ \t]*(?:[KMGTP]?[BW])?(?=$|[ \t,\r\n)])",
+        re.I,
+    )
+
+    @staticmethod
+    def _line_ending(line: bytes) -> bytes:
+        if line.endswith(b"\r\n"):
+            return b"\r\n"
+        if line.endswith(b"\n"):
+            return b"\n"
+        if line.endswith(b"\r"):
+            return b"\r"
+        return b""
+
+    def prepare(self, path: Path, settings: SubmitSettings) -> PreparedInput:
+        original = path.read_bytes()
+        if not settings.correction_enabled:
+            return PreparedInput(path, original, original)
+        settings.validate()
+        lines = original.splitlines(keepends=True)
+        if any(line.strip().lower() == b"--link1--" for line in lines):
+            raise ValueError(f"Multi-step Gaussian input requires --no-correction: {path}")
+        route_start = next((i for i, line in enumerate(lines) if line.lstrip().startswith(b"#")), None)
+        if route_start is None:
+            raise ValueError(f"No Gaussian route section found: {path}")
+        if any(line.strip() and not line.lstrip().startswith(b"%") for line in lines[:route_start]):
+            raise ValueError(f"Unsupported content before Gaussian route: {path}")
+        route_end = next((i for i in range(route_start + 1, len(lines)) if not lines[i].strip()), len(lines))
+        newline = next((self._line_ending(line) for line in lines if self._line_ending(line)), b"\n")
+        desired = {
+            b"mem": f"%mem={settings.memory_mb * 15 // 20}MB".encode("ascii"),
+            b"nprocshared": f"%nprocshared={settings.cores}".encode("ascii"),
+            b"chk": b"%chk=" + os.fsencode(path.stem) + b".chk",
+        }
+        if any(c in desired[b"chk"] for c in (b"\r", b"\n", b"\x00")):
+            raise ValueError(f"Invalid checkpoint filename: {path}")
+        seen = set()
+        header = []
+        for line in lines[:route_start]:
+            match = self._directive.match(line)
+            if match is None:
+                header.append(line)
+                continue
+            key = match.group(1).lower()
+            if key in seen:
+                raise ValueError(f"Duplicate %{key.decode()} directive: {path}")
+            seen.add(key)
+            header.append(desired[key] + self._line_ending(line))
+        # Insert missing Link 0 directives before the existing header, not in the route or geometry.
+        missing = [value + newline for key, value in desired.items() if key not in seen]
+        route = b"".join(lines[route_start:route_end])
+        if settings.maxdisk_mb is not None:
+            occurrences = list(self._maxdisk_key.finditer(route))
+            if len(occurrences) > 1:
+                raise ValueError(f"Multiple MaxDisk assignments: {path}")
+            if occurrences:
+                value = f"maxdisk={settings.maxdisk_mb}MB".encode("ascii")
+                route, count = self._maxdisk_value.subn(value, route)
+                if count != 1:
+                    raise ValueError(f"Unsupported MaxDisk value: {path}")
+            # No MaxDisk in the route: leave it absent, as the legacy Bash contract specifies.
+        proposed = b"".join(missing + header) + route + b"".join(lines[route_end:])
+        return PreparedInput(path, original, proposed)
 
     def correct(self, path: Path, settings: SubmitSettings) -> None:
-        if not settings.correction_enabled:
+        if not settings.correction_enabled or not path.exists():
             return
-        if not path.exists():
-            return
-
-        lines = path.read_text().splitlines()
-
-        def update_directive(keyword: str, replacement: str, default_index: int) -> None:
-            lowered = keyword.lower()
-            for idx, line in enumerate(lines):
-                if line.strip().lower().startswith(lowered):
-                    lines[idx] = replacement
-                    return
-            lines.insert(default_index, replacement)
-
-        gm = (settings.memory_mb * 15) // 20
-        update_directive("%mem", f"%mem={gm}MB", 0)
-        update_directive("%nprocshared", f"%nprocshared={settings.cores}", 1)
-        update_directive("%chk", f"%chk={path.stem}.chk", 2)
-
-        if settings.maxdisk_mb is not None:
-            keyword = "maxdisk"
-            replacement = f"maxdisk={settings.maxdisk_mb}MB"
-            lowered = keyword.lower()
-            for idx, line in enumerate(lines):
-                if line.strip().lower().startswith(lowered):
-                    lines[idx] = replacement
-                    break
-            else:
-                lines.append(replacement)
-
-        path.write_text("\n".join(lines) + "\n")
+        self.prepare(path, settings).apply()
 
 
 # --------------------------------------------------------------------------------------
@@ -368,8 +450,13 @@ class PBSScriptManager:
     def __init__(self, paths: Paths) -> None:
         self.paths = paths
 
-    def update(self, settings: SubmitSettings) -> None:
-        content = self.paths.script_file.read_text().splitlines()
+    def render(self, settings: SubmitSettings) -> str:
+        settings.validate()
+        try:
+            template = self.paths.script_file.read_text()
+        except FileNotFoundError:
+            template = DEFAULT_SCRIPT_TEMPLATE
+        content = template.splitlines()
 
         def replace_line(predicate, replacement, insert_index: Optional[int] = None) -> None:
             for idx, line in enumerate(content):
@@ -408,7 +495,10 @@ class PBSScriptManager:
                 f"module load gaussian/g09-{settings.gaussian_version}",
             )
 
-        self.paths.script_file.write_text("\n".join(content) + "\n")
+        return "\n".join(content) + "\n"
+
+    def update(self, settings: SubmitSettings) -> None:
+        self.paths.script_file.write_text(self.render(settings))
 
 
 # --------------------------------------------------------------------------------------
@@ -456,7 +546,7 @@ class JobLogger:
                 handle.write(message + "\n")
 
     def log_line(self, qsub_output: str, job_name: str) -> str:
-        timestamp = datetime.utcnow().strftime("%d/%m - %H:%M")
+        timestamp = datetime.now(timezone.utc).strftime("%d/%m - %H:%M")
         work_dir = str(Path.cwd())
         prefix = "/work/gd2613/jobs/"
         if work_dir.startswith(prefix):
@@ -465,15 +555,14 @@ class JobLogger:
 
     def show(self, selector: str) -> None:
         selector = selector.strip()
+        try:
+            content = self.paths.log_file.read_text()
+        except FileNotFoundError:
+            content = ""
         if selector.lower() == "all":
-            print(self.paths.log_file.read_text())
+            print(content)
             return
-        matches = []
-        with self.paths.log_file.open() as handle:
-            for line in handle:
-                if selector in line:
-                    matches.append(line.rstrip())
-        print("\n".join(matches))
+        print("\n".join(line for line in content.splitlines() if selector in line))
 
 
 # --------------------------------------------------------------------------------------
@@ -499,162 +588,93 @@ class GaussianJobCLI:
     def parse(self, argv: Sequence[str], initial_settings: SubmitSettings) -> CLIResult:
         settings = initial_settings
         files: List[str] = []
-        argc = len(argv)
+        tokens = list(argv)
         i = 0
+        aliases = {
+            "help": "h", "quiet": "s", "prompt": "i", "interactive": "i",
+            "dry-run": "r", "no-correction": "n", "force": "f", "show-summary": "summary",
+            "logs": "l", "queue": "q", "cue": "q", "cores": "c", "nproc": "c",
+            "memory": "m", "mem": "m", "walltime": "w", "gaussian-version": "g",
+            "gauss": "g", "maxdisk": "d", "preset": "p", "presets": "p",
+        }
+        flags = {
+            "s": {"quiet": True}, "i": {"quiet": False, "show_summary": True},
+            "r": {"dry_run": True, "show_summary": True}, "n": {"correction_enabled": False},
+            "f": {"force_priority": True}, "summary": {"show_summary": True},
+        }
+        valued = set("lqcmwgdp")
 
-        def fail(message: str) -> None:
-            print(message, file=sys.stderr)
-            sys.exit(1)
+        def apply(option: str, value: Optional[str] = None) -> None:
+            nonlocal settings
+            if option == "h":
+                print_usage()
+                sys.exit(0)
+            if option in flags:
+                settings = settings.with_updates(**flags[option])
+                return
+            assert value is not None
+            if option == "l":
+                self.logger.show(value)
+                sys.exit(0)
+            if option == "p":
+                # Editing is a distinct command, never part of a submission or dry-run.
+                if value.lower() == "set" and not (tokens in (["-p", value], ["-p" + value], ["--preset", value], ["--presets", value], ["--preset=" + value], ["--presets=" + value])):
+                    raise ValueError("Use gf -p set as a separate command")
+                settings = self._apply_preset(value, settings)
+            elif option == "q":
+                settings = settings.with_updates(queue=value)
+            elif option == "c":
+                settings = settings.with_updates(cores=int(value))
+            elif option == "m":
+                settings = settings.with_updates(memory_mb=UnitParser.parse_to_mb(value))
+            elif option == "w":
+                settings = settings.with_updates(walltime=value)
+            elif option == "g":
+                settings = settings.with_updates(gaussian_version=value)
+            elif option == "d":
+                settings = settings.with_updates(maxdisk_mb=UnitParser.parse_to_mb(value))
 
-        def take_value(option: str, inline: Optional[str]) -> str:
+        def take_value(option: str, inline: Optional[str] = None) -> str:
             nonlocal i
-            if inline is not None:
-                if inline == "":
-                    fail(f"Missing argument for option {option}")
+            if inline is None:
+                if i >= len(tokens) or tokens[i] == "--":
+                    raise ValueError(f"Missing argument for {option}")
+                inline = tokens[i]
                 i += 1
-                return inline
-            if i + 1 >= argc:
-                fail(f"Missing argument for option {option}")
-            value = argv[i + 1]
-            i += 2
-            return value
+            if not inline.strip():
+                raise ValueError(f"Missing argument for {option}")
+            return inline
 
-        while i < argc:
-            arg = argv[i]
-
-            if arg == "--":
-                files.extend(argv[i + 1 :])
-                break
-            if not arg.startswith("-") or arg == "-":
-                files.append(arg)
-                i += 1
-                continue
-
-            if arg.startswith("--"):
-                name, eq, inline_value = arg.partition("=")
-                inline = inline_value if eq else None
-
-                if name in ("--help",):
-                    print_usage()
-                    sys.exit(0)
-                if name == "--quiet":
-                    settings = settings.with_updates(quiet=True)
-                    i += 1
-                    continue
-                if name in ("--prompt", "--interactive"):
-                    settings = settings.with_updates(quiet=False, show_summary=True)
-                    i += 1
-                    continue
-                if name == "--dry-run":
-                    settings = settings.with_updates(dry_run=True, show_summary=True)
-                    i += 1
-                    continue
-                if name == "--show-summary":
-                    settings = settings.with_updates(show_summary=True)
-                    i += 1
-                    continue
-                if name == "--no-correction":
-                    settings = settings.with_updates(correction_enabled=False)
-                    i += 1
-                    continue
-                if name == "--force":
-                    settings = settings.with_updates(force_priority=True)
-                    i += 1
-                    continue
-                if name == "--logs":
-                    selector = take_value(name, inline)
-                    self.logger.show(selector)
-                    sys.exit(0)
-                if name in ("--queue", "--cue"):
-                    settings = settings.with_updates(queue=take_value(name, inline) or settings.queue)
-                    continue
-                if name in ("--cores", "--nproc"):
-                    settings = settings.with_updates(cores=int(take_value(name, inline)))
-                    continue
-                if name in ("--memory", "--mem"):
-                    value = UnitParser.parse_to_mb(take_value(name, inline), settings.memory_mb)
-                    settings = settings.with_updates(memory_mb=value or settings.memory_mb)
-                    continue
-                if name == "--walltime":
-                    settings = settings.with_updates(walltime=take_value(name, inline) or settings.walltime)
-                    continue
-                if name in ("--gaussian-version", "--gauss"):
-                    settings = settings.with_updates(gaussian_version=take_value(name, inline) or None)
-                    continue
-                if name == "--maxdisk":
-                    maxdisk = UnitParser.parse_to_mb(take_value(name, inline), settings.maxdisk_mb)
-                    settings = settings.with_updates(maxdisk_mb=maxdisk)
-                    continue
-                if name in ("--preset", "--presets"):
-                    preset_value = take_value(name, inline)
-                    settings = self._apply_preset(preset_value, settings)
-                    continue
-
-                fail(f"Unknown option {name}")
-
-            else:
-                # short options, combine like bash getopts did
-                name = arg
-                option = name[1]
-                remainder = name[2:]
-                inline = remainder if remainder else None
-
-                if option == "h":
-                    print_usage()
-                    sys.exit(0)
-                if option == "s":
-                    settings = settings.with_updates(quiet=True)
-                    i += 1
-                    continue
-                if option == "i":
-                    settings = settings.with_updates(quiet=False, show_summary=True)
-                    i += 1
-                    continue
-                if option == "r":
-                    settings = settings.with_updates(dry_run=True, show_summary=True)
-                    i += 1
-                    continue
-                if option == "n":
-                    settings = settings.with_updates(correction_enabled=False)
-                    i += 1
-                    continue
-                if option == "f":
-                    settings = settings.with_updates(force_priority=True)
-                    i += 1
-                    continue
-                if option == "l":
-                    selector = take_value("-l", inline)
-                    self.logger.show(selector)
-                    sys.exit(0)
-                if option == "q":
-                    settings = settings.with_updates(queue=take_value("-q", inline) or settings.queue)
-                    continue
-                if option == "c":
-                    settings = settings.with_updates(cores=int(take_value("-c", inline)))
-                    continue
-                if option == "m":
-                    value = UnitParser.parse_to_mb(take_value("-m", inline), settings.memory_mb)
-                    settings = settings.with_updates(memory_mb=value or settings.memory_mb)
-                    continue
-                if option == "w":
-                    settings = settings.with_updates(walltime=take_value("-w", inline) or settings.walltime)
-                    continue
-                if option == "g":
-                    settings = settings.with_updates(gaussian_version=take_value("-g", inline) or None)
-                    continue
-                if option == "d":
-                    maxdisk = UnitParser.parse_to_mb(take_value("-d", inline), settings.maxdisk_mb)
-                    settings = settings.with_updates(maxdisk_mb=maxdisk)
-                    continue
-                if option == "p":
-                    preset_value = take_value("-p", inline)
-                    settings = self._apply_preset(preset_value, settings)
-                    continue
-
-                fail(f"Unknown option -{option}")
-
+        while i < len(tokens):
+            arg = tokens[i]
             i += 1
-
+            if arg == "--":
+                files.extend(tokens[i:])
+                break
+            if arg == "-" or not arg.startswith("-"):
+                files.append(arg)
+                continue
+            if arg.startswith("--"):
+                name, eq, inline = arg[2:].partition("=")
+                option = aliases.get(name)
+                if option is None:
+                    raise ValueError(f"Unknown option --{name}")
+                if option in valued:
+                    apply(option, take_value(arg, inline if eq else None))
+                elif eq:
+                    raise ValueError(f"Option --{name} does not take an argument")
+                else:
+                    apply(option)
+                continue
+            for offset, option in enumerate(arg[1:], start=1):
+                if option in valued:
+                    apply(option, take_value("-" + option, arg[offset + 1:] or None))
+                    break
+                if option == "h" or option in flags:
+                    apply(option)
+                else:
+                    raise ValueError(f"Unknown option -{option}")
+        settings.validate()
         return CLIResult(files=files, settings=settings)
 
     def _apply_preset(self, value: str, settings: SubmitSettings) -> SubmitSettings:
@@ -696,35 +716,40 @@ class GaussianJobManager:
         self.logger = logger
 
     def prepare_environment(self, settings: SubmitSettings) -> None:
+        self.paths.ensure_support_files()
         self.script_manager.update(settings)
 
     def process_jobs(self, files: Sequence[str], settings: SubmitSettings) -> None:
         if not files:
             print_usage()
             sys.exit(0)
-
-        self.prepare_environment(settings)
-
-        for raw in files:
-            path = self._resolve_input_file(raw)
+        settings.validate()
+        # Validate and prepare the complete requested set before any persistent writes.
+        paths = [self._resolve_input_file(raw) for raw in files]
+        for path in paths:
             self._validate_input_file(path)
-            self.corrector.correct(path, settings)
+        prepared = [self.corrector.prepare(path, settings) for path in paths]
+        self.script_manager.render(settings)
 
+        for job in prepared:
+            path = job.path
             job_name = path.stem[:15]
-            input_stem = path.stem
-            command = self._build_command(settings, job_name, input_stem)
+            command = self._build_command(settings, job_name, path.stem)
 
-            if settings.quiet and (settings.show_summary or settings.dry_run):
+            if settings.dry_run:
                 self._print_quiet_summary(path, settings, command)
-
-            if not self._confirm_submission(path, settings, command):
+                self._print_proposed_changes(job)
+                print("Dry-run: no input or configuration writes; qsub not executed.")
+                continue
+            if settings.quiet and settings.show_summary:
+                self._print_quiet_summary(path, settings, command)
+            if not self._confirm_submission(path, settings, command, job.proposed):
                 print(f"{YELLOW}\n Work aborted \n{NC}")
                 continue
 
-            if settings.dry_run:
-                print("Dry-run: qsub command not executed.")
-                continue
-
+            job.check_unchanged()
+            self.prepare_environment(settings)
+            job.apply()
             result = self.scheduler.submit(command)
             if result.output:
                 print(result.output)
@@ -734,7 +759,18 @@ class GaussianJobManager:
 
             log_line = self.logger.log_line(result.output, path.stem)
             self.logger.append(log_line)
-            print(f"{YELLOW}\n {datetime.utcnow():%H:%M} - Work sent \n{NC}")
+            print(f"{YELLOW}\n {datetime.now(timezone.utc):%H:%M} - Work sent \n{NC}")
+
+    @staticmethod
+    def _print_proposed_changes(job: PreparedInput) -> None:
+        if job.original == job.proposed:
+            print("Input correction: no changes")
+            return
+        print("Proposed input correction:")
+        before = job.original.decode("utf-8", errors="replace").splitlines()
+        after = job.proposed.decode("utf-8", errors="replace").splitlines()
+        for line in difflib.unified_diff(before, after, fromfile="original", tofile="proposed", lineterm=""):
+            print(line)
 
     def _build_command(self, settings: SubmitSettings, job_name: str, input_stem: str) -> List[str]:
         command = ["qsub"]
@@ -743,7 +779,7 @@ class GaussianJobManager:
         command.extend(["-N", job_name, "-v", f"in={input_stem}", str(self.paths.script_file)])
         return command
 
-    def _confirm_submission(self, path: Path, settings: SubmitSettings, command: Sequence[str]) -> bool:
+    def _confirm_submission(self, path: Path, settings: SubmitSettings, command: Sequence[str], proposed: bytes) -> bool:
         if settings.quiet:
             return True
 
@@ -751,16 +787,17 @@ class GaussianJobManager:
         print(f"Input file : {path}")
         if settings.preset_loaded is not None:
             print(f"Preset loaded: {settings.preset_loaded}")
-        self._interactive_preview(path)
+        self._interactive_preview(proposed)
         if settings.whitestripes:
             print(f"{YELLOW}{settings.whitestripes}{NC}")
         print(f"Command    : {' '.join(command)}")
         print(settings.summary())
-        if settings.dry_run:
-            print("Dry-run mode: submission will not be sent.")
-        response = input(
-            f"{RED}------------------------------Are you sure? [y/N]-------------------------------{NC}\n "
-        )
+        try:
+            response = input(
+                f"{RED}------------------------------Are you sure? [y/N]-------------------------------{NC}\n "
+            )
+        except EOFError:
+            return False
         return response.strip().lower() in {"y", "yes"}
 
     def _print_quiet_summary(self, path: Path, settings: SubmitSettings, command: Sequence[str]) -> None:
@@ -776,12 +813,9 @@ class GaussianJobManager:
         print(f"Command    : {' '.join(command)}")
 
     @staticmethod
-    def _interactive_preview(path: Path) -> None:
+    def _interactive_preview(proposed: bytes) -> None:
         print(f"{RED}--------------------------------------------------------------------------------{NC}\n")
-        try:
-            print(path.read_text())
-        except UnicodeDecodeError:
-            print("(Binary input file – preview skipped)")
+        print(proposed.decode("utf-8", errors="replace"))
         print(f"\n{RED}--------------------------------------------------------------------------------{NC}\n")
 
     @staticmethod
@@ -797,8 +831,8 @@ class GaussianJobManager:
 
     @staticmethod
     def _validate_input_file(path: Path) -> None:
-        if not path.exists():
-            print(f'"{path}" does not exists.', file=sys.stderr)
+        if not path.is_file():
+            print(f'"{path}" is not a readable input file.', file=sys.stderr)
             sys.exit(1)
         if path.suffix.lower() != ".com":
             print(f'"{path}" is not a com file.', file=sys.stderr)
@@ -881,7 +915,6 @@ pqph;12;48000MB;119:59:00;d01;400GB
 
 def build_app() -> Tuple[GaussianJobCLI, GaussianJobManager, SubmitSettings]:
     paths = Paths()
-    paths.ensure_support_files()
 
     preset_manager = PresetManager(paths)
     logger = JobLogger(paths)
@@ -905,7 +938,7 @@ def main(argv: Sequence[str]) -> None:
 def entry_point() -> None:
     try:
         main(sys.argv[1:])
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
 

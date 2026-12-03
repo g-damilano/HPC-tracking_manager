@@ -24,3 +24,6 @@ python -m unittest discover -s tests -v
 python -m unittest discover -s tests -p 'target_contract.py' -v
 ```
 Run the Bash characterization only on a POSIX environment with Bash and GNU-compatible sed; skip with an explicit environment reason elsewhere. A failing target probe is work to resolve, not permission to weaken the contract. Product closure requires actual replay and a separately authorized cluster acceptance gate; do not treat offline tests as proof of cluster operation.
+
+## Current implementation frontier
+Read [the latest implementation receipt](docs/receipts/2026-12-03-preparation-boundary.md) before planning. The exact-file Python baseline and first repair were executed, with 31 distinct candidate Python tests passing. Start at I03/I05, preserve the new regression suite, and do not redo the previous handoff as if no implementation existed. Full Bash and intended-host replay remain held.

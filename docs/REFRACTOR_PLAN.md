@@ -88,3 +88,7 @@ Required before offline migration readiness: no unexpected non-apply writes, pre
 
 ## Persistence
 Keep the source on the owner branch, tests and fixtures in the repo, and append scoped evidence to docs/receipts/. Include commit/path, exact source and method authority, changed requirements, test commands/environment and actual results, failed experiments, blocker, next action. Verify exact remote readback. No private source or live data in the public repo.
+
+## Latest implementation checkpoint — 2026-12-03
+
+See [HPC-PY-I01-R01](receipts/2026-12-03-preparation-boundary.md). I00 Python baseline executed (12/12 characterization; 1/6 target); I01 and scoped I02/I04 implemented and tested (12/12 characterization, 6/6 target, 13/13 new adversarial probes). I03 and I05 are the next critical path, with complete Bash and intended-host replay held. This is a scoped Python qualification, not full migration acceptance. The original plan above records the original handoff state.
