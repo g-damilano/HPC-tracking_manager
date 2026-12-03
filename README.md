@@ -154,3 +154,7 @@ gf job.com -s
 Original batch script adapted from Claire — thanks!
 
 ---
+
+## Python refactoring — OpenCode handoff
+
+The existing Python port is under continued development on [`refactor/python-parity-opencode`](https://github.com/g-damilano/HPC-tracking_manager/tree/refactor/python-parity-opencode). Start with [AGENTS.md](https://github.com/g-damilano/HPC-tracking_manager/blob/refactor/python-parity-opencode/AGENTS.md), the [migration plan](https://github.com/g-damilano/HPC-tracking_manager/blob/refactor/python-parity-opencode/docs/REFRACTOR_PLAN.md), and [initial handoff receipt](https://github.com/g-damilano/HPC-tracking_manager/blob/062b176844d98f5b2ca572918ebd07a606a6b151/docs/receipts/2026-12-03-handoff.md). The offline characterization and target-contract probes are prepared but have not been run. No production behavior or HPC deployment is changed by this handoff.
