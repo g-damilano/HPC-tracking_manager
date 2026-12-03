@@ -92,3 +92,6 @@ Keep the source on the owner branch, tests and fixtures in the repo, and append 
 ## Latest implementation checkpoint — 2026-12-03
 
 See [HPC-PY-I01-R01](receipts/2026-12-03-preparation-boundary.md). I00 Python baseline executed (12/12 characterization; 1/6 target); I01 and scoped I02/I04 implemented and tested (12/12 characterization, 6/6 target, 13/13 new adversarial probes). I03 and I05 are the next critical path, with complete Bash and intended-host replay held. This is a scoped Python qualification, not full migration acceptance. The original plan above records the original handoff state.
+
+## I03 checkpoint
+See [HPC-PY-I03-R01](receipts/2026-12-03-pbs-isolation.md). Per-job PBS planning and isolated staging are implemented, with 8 component and 3 exact-class bridge tests passing. Full integrated suite and native host remain HOLD. The next required frontier is complete candidate replay and I05 scheduler outcome/history, followed by I06. Retain the single launcher plus companion pbs_job.py. The stock runtime and custom-template limitations are in the receipt.

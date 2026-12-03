@@ -154,3 +154,7 @@ gf job.com -s
 Original batch script adapted from Claire — thanks!
 
 ---
+
+## Python replacement — development branch
+
+Keep `hpc_job_submitter.py` and `pbs_job.py` together. From the checkout root, use `python3 hpc_job_submitter.py --help` or `python3 hpc_job_submitter.py --dry-run sample.com`. Dry-run shows the input changes and generated PBS script without writing job files or submitting. The original Bash script remains unchanged. This branch is not yet qualified for live HPC operation; see [the development plan](docs/REFRACTOR_PLAN.md) and [PBS checkpoint](docs/receipts/2026-12-03-pbs-isolation.md). Do not install or submit production jobs until the intended cluster contract has been checked.

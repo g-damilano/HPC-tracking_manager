@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
+from pbs_job import PBSJobPlan, prepare_job as prepare_pbs_job, render_resources
+
 # --------------------------------------------------------------------------------------
 # Terminal colours (mirroring the bash implementation)
 # --------------------------------------------------------------------------------------
@@ -128,11 +130,18 @@ class Paths:
         """Ensure directories and default helper files exist."""
 
         self.bin_dir.mkdir(parents=True, exist_ok=True)
-        if not self.script_file.exists():
-            self.script_file.write_text(DEFAULT_SCRIPT_TEMPLATE)
+        # Do not truncate an existing site file if two first invocations race.
+        try:
+            with self.script_file.open("x") as handle:
+                handle.write(DEFAULT_SCRIPT_TEMPLATE)
             self.script_file.chmod(0o755)
-        if not self.presets_file.exists():
-            self.presets_file.write_text(DEFAULT_PRESET_TEMPLATE)
+        except FileExistsError:
+            pass
+        try:
+            with self.presets_file.open("x") as handle:
+                handle.write(DEFAULT_PRESET_TEMPLATE)
+        except FileExistsError:
+            pass
         for target in (self.log_file, self.full_log_file):
             if not target.exists():
                 target.touch()
@@ -445,59 +454,37 @@ class GaussianInputCorrector:
 
 
 class PBSScriptManager:
-    """Update the submission helper script based on the active settings."""
+    """Read site templates and prepare isolated PBS scripts."""
 
     def __init__(self, paths: Paths) -> None:
         self.paths = paths
 
-    def render(self, settings: SubmitSettings) -> str:
-        settings.validate()
+    def read_template(self) -> str:
         try:
-            template = self.paths.script_file.read_text()
+            return self.paths.script_file.read_text()
         except FileNotFoundError:
-            template = DEFAULT_SCRIPT_TEMPLATE
-        content = template.splitlines()
+            return DEFAULT_SCRIPT_TEMPLATE
 
-        def replace_line(predicate, replacement, insert_index: Optional[int] = None) -> None:
-            for idx, line in enumerate(content):
-                if predicate(line):
-                    content[idx] = replacement
-                    return
-            if insert_index is not None:
-                content.insert(insert_index, replacement)
-            else:
-                content.append(replacement)
-
-        if settings.maxdisk_mb is not None:
-            resources = (
-                f"#PBS -lselect=1:ncpus={settings.cores}:mem={settings.memory_mb}MB:tmpspace={settings.maxdisk_mb}MB"
-            )
-        else:
-            resources = f"#PBS -lselect=1:ncpus={settings.cores}:mem={settings.memory_mb}MB"
-        replace_line(lambda line: line.strip().startswith("#PBS -lselect=1:ncpus="), resources)
-        replace_line(
-            lambda line: line.strip().startswith("#PBS -l walltime="),
-            f"#PBS -l walltime={settings.walltime}",
+    @staticmethod
+    def resource_settings(settings: SubmitSettings) -> dict:
+        settings.validate()
+        return dict(
+            cores=settings.cores, memory_mb=settings.memory_mb,
+            walltime=settings.walltime, queue=settings.queue,
+            maxdisk_mb=settings.maxdisk_mb,
+            gaussian_version=settings.gaussian_version,
         )
 
-        if settings.queue.upper() != "PUBLIC":
-            replace_line(
-                lambda line: line.strip().startswith("#PBS -q "),
-                f"#PBS -q {settings.queue}",
-                insert_index=13,
-            )
-        else:
-            content = [line for line in content if not line.strip().startswith("#PBS -q ")]
+    def render(self, settings: SubmitSettings) -> str:
+        return render_resources(self.read_template(), **self.resource_settings(settings))
 
-        if settings.gaussian_version:
-            replace_line(
-                lambda line: line.strip().startswith("module load gaussian/"),
-                f"module load gaussian/g09-{settings.gaussian_version}",
-            )
-
-        return "\n".join(content) + "\n"
+    def plan(self, template: str, path: Path, settings: SubmitSettings) -> PBSJobPlan:
+        return prepare_pbs_job(template, DEFAULT_SCRIPT_TEMPLATE, path,
+                               force_priority=settings.force_priority,
+                               **self.resource_settings(settings))
 
     def update(self, settings: SubmitSettings) -> None:
+        """Legacy explicit update interface; never called during submission."""
         self.paths.script_file.write_text(self.render(settings))
 
 
@@ -717,7 +704,6 @@ class GaussianJobManager:
 
     def prepare_environment(self, settings: SubmitSettings) -> None:
         self.paths.ensure_support_files()
-        self.script_manager.update(settings)
 
     def process_jobs(self, files: Sequence[str], settings: SubmitSettings) -> None:
         if not files:
@@ -729,16 +715,18 @@ class GaussianJobManager:
         for path in paths:
             self._validate_input_file(path)
         prepared = [self.corrector.prepare(path, settings) for path in paths]
-        self.script_manager.render(settings)
+        template = self.script_manager.read_template()
+        plans = [self.script_manager.plan(template, job.path, settings) for job in prepared]
 
-        for job in prepared:
+        for job, plan in zip(prepared, plans):
             path = job.path
-            job_name = path.stem[:15]
-            command = self._build_command(settings, job_name, path.stem)
+            command = plan.command("<temporary PBS script>")
 
             if settings.dry_run:
                 self._print_quiet_summary(path, settings, command)
                 self._print_proposed_changes(job)
+                print("Proposed PBS script (not written):")
+                print(plan.script)
                 print("Dry-run: no input or configuration writes; qsub not executed.")
                 continue
             if settings.quiet and settings.show_summary:
@@ -748,9 +736,10 @@ class GaussianJobManager:
                 continue
 
             job.check_unchanged()
-            self.prepare_environment(settings)
-            job.apply()
-            result = self.scheduler.submit(command)
+            with plan.staged_command() as staged:
+                self.prepare_environment(settings)
+                job.apply()
+                result = self.scheduler.submit(staged)
             if result.output:
                 print(result.output)
             if not result.succeeded:
@@ -771,13 +760,6 @@ class GaussianJobManager:
         after = job.proposed.decode("utf-8", errors="replace").splitlines()
         for line in difflib.unified_diff(before, after, fromfile="original", tofile="proposed", lineterm=""):
             print(line)
-
-    def _build_command(self, settings: SubmitSettings, job_name: str, input_stem: str) -> List[str]:
-        command = ["qsub"]
-        if settings.force_priority:
-            command.extend(["-p", "100"])
-        command.extend(["-N", job_name, "-v", f"in={input_stem}", str(self.paths.script_file)])
-        return command
 
     def _confirm_submission(self, path: Path, settings: SubmitSettings, command: Sequence[str], proposed: bytes) -> bool:
         if settings.quiet:

@@ -1,0 +1,32 @@
+HPC-PY-I03-R01 scoped replay; Linux, Python 3.13.5.
+Initial component failure (retained excerpt):
+test_unsupported_or_conflicting_resources_are_not_silently_replaced ... FAIL
+  subcase: #PBS -lnodes=1:ppn=12
+AssertionError: ValueError not raised
+Ran 8 tests in 0.070s
+FAILED (failures=1)
+
+Corrected component execution:
+test_custom_template_retains_body_and_legacy_argument (test_pbs_job.PBSJobTests.test_custom_template_retains_body_and_legacy_argument) ... ok
+test_gaussian_failure_not_masked_by_artifact_copy (test_pbs_job.PBSJobTests.test_gaussian_failure_not_masked_by_artifact_copy) ... ok
+test_missing_directives_inserted_before_executable_body (test_pbs_job.PBSJobTests.test_missing_directives_inserted_before_executable_body) ... ok
+test_module_failure_prevents_gaussian_execution (test_pbs_job.PBSJobTests.test_module_failure_prevents_gaussian_execution) ... ok
+test_no_side_effects_during_planning_and_staging_cleanup (test_pbs_job.PBSJobTests.test_no_side_effects_during_planning_and_staging_cleanup) ... ok
+test_resource_header_and_site_options (test_pbs_job.PBSJobTests.test_resource_header_and_site_options) ... ok
+test_stock_runner_replays_exact_filename_and_checkpoint_copy (test_pbs_job.PBSJobTests.test_stock_runner_replays_exact_filename_and_checkpoint_copy) ... ok
+test_unsupported_or_conflicting_resources_are_not_silently_replaced (test_pbs_job.PBSJobTests.test_unsupported_or_conflicting_resources_are_not_silently_replaced) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.051s
+
+OK
+
+Exact bridge-fragment execution:
+test_custom_template_incompatible_second_job_blocks_entire_batch (test_pbs_integration.PBSIntegrationTests.test_custom_template_incompatible_second_job_blocks_entire_batch) ... ok
+test_manager_stages_unique_scripts_without_mutating_site_template (test_pbs_integration.PBSIntegrationTests.test_manager_stages_unique_scripts_without_mutating_site_template) ... ok
+test_preview_has_no_staging_or_submission (test_pbs_integration.PBSIntegrationTests.test_preview_has_no_staging_or_submission) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.014s
+
+OK

@@ -27,3 +27,6 @@ Run the Bash characterization only on a POSIX environment with Bash and GNU-comp
 
 ## Current implementation frontier
 Read [the latest implementation receipt](docs/receipts/2026-12-03-preparation-boundary.md) before planning. The exact-file Python baseline and first repair were executed, with 31 distinct candidate Python tests passing. Start at I03/I05, preserve the new regression suite, and do not redo the previous handoff as if no implementation existed. Full Bash and intended-host replay remain held.
+
+## PBS checkpoint
+Read [HPC-PY-I03-R01](docs/receipts/2026-12-03-pbs-isolation.md). The new pbs_job.py module and exact extracted manager bridge have 8+3 scoped passing tests; the full candidate suite is not rerun. Replay the complete candidate and then address I05 scheduler outcome/receipts and I06. Keep both Python files together. Do not treat the earlier 31 passes as results on this new candidate.
