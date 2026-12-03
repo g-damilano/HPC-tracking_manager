@@ -17,9 +17,9 @@ class PBSIntegrationTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.template = self.root / '.rng'
         self.template.write_text(h.DEFAULT_SCRIPT_TEMPLATE)
-        self.paths = SimpleNamespace(script_file=self.template, ensure_support_files=Mock())
+        self.paths = SimpleNamespace(script_file=self.template, bin_dir=self.root / 'bin', ensure_support_files=Mock())
         self.scheduler = Mock()
-        self.scheduler.submit.return_value = SimpleNamespace(succeeded=True, output='123.server')
+        self.scheduler.submit.return_value = h.SubmissionResult(True, '123.server')
         self.logger = Mock()
         self.corrector = Mock()
         self.corrector.prepare.side_effect = self.prepare_input
@@ -60,7 +60,7 @@ class PBSIntegrationTests(unittest.TestCase):
             self.assertEqual(self.template.read_bytes(), before)
             self.assertNotIn('-v', command)
             observed.append((script, script.read_text()))
-            return SimpleNamespace(succeeded=True, output='123.server')
+            return h.SubmissionResult(True, '123.server')
 
         self.scheduler.submit.side_effect = submit
         self.run_jobs(paths)

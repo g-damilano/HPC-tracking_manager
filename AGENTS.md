@@ -30,3 +30,6 @@ Read [the latest implementation receipt](docs/receipts/2026-12-03-preparation-bo
 
 ## PBS checkpoint
 Read [HPC-PY-I03-R01](docs/receipts/2026-12-03-pbs-isolation.md). The new pbs_job.py module and exact extracted manager bridge have 8+3 scoped passing tests; the full candidate suite is not rerun. Replay the complete candidate and then address I05 scheduler outcome/receipts and I06. Keep both Python files together. Do not treat the earlier 31 passes as results on this new candidate.
+
+## Submission outcome checkpoint
+Read [HPC-PY-I05-R01](docs/receipts/2026-12-03-submission-outcomes.md). New submission.py handles guarded attempts, acceptance and legacy-history projection, with 13 component and 6 exact-extracted-manager checks passing. Full integrated suite remains HOLD; do not add predecessor pass counts to this result. Keep all three Python files together. Next recover and replay the full candidate, close remaining contract risks and I06 installation. No automatic retry or native HPC operation; see receipt for manual reconciliation and limits.

@@ -1,0 +1,24 @@
+test_acceptance_durable_before_legacy_logs_and_guard_released (test_submission.JournalTests.test_acceptance_durable_before_legacy_logs_and_guard_released) ... ok
+test_apply_failure_is_known_not_submitted (test_submission.JournalTests.test_apply_failure_is_known_not_submitted) ... ok
+test_interrupted_adapter_is_uncertain (test_submission.JournalTests.test_interrupted_adapter_is_uncertain) ... ok
+test_interrupted_apply_records_non_submission_and_propagates_interrupt (test_submission.JournalTests.test_interrupted_apply_records_non_submission_and_propagates_interrupt) ... ok
+test_known_rejection_releases_guard_without_success_log (test_submission.JournalTests.test_known_rejection_releases_guard_without_success_log) ... ok
+test_partial_log_failure_keeps_accepted_receipt_and_blocks_retry (test_submission.JournalTests.test_partial_log_failure_keeps_accepted_receipt_and_blocks_retry) ... ok
+test_receipt_write_failure_keeps_guard_and_never_logs (test_submission.JournalTests.test_receipt_write_failure_keeps_guard_and_never_logs) ... ok
+test_reservation_is_exclusive_and_aliases_share_guard (test_submission.JournalTests.test_reservation_is_exclusive_and_aliases_share_guard) ... ok
+test_uncertain_guards_survive_new_process_and_prevent_retry (test_submission.JournalTests.test_uncertain_guards_survive_new_process_and_prevent_retry) ... ok
+test_ambiguous_replies_are_not_accepted (test_submission.OutcomeTests.test_ambiguous_replies_are_not_accepted) ... ok
+test_confirmed_stdout_id_only (test_submission.OutcomeTests.test_confirmed_stdout_id_only) ... ok
+test_legacy_constructor_requires_valid_id (test_submission.OutcomeTests.test_legacy_constructor_requires_valid_id) ... ok
+test_local_start_failure_vs_timeout (test_submission.OutcomeTests.test_local_start_failure_vs_timeout) ... ok
+test_disk_failure_reports_known_job_id_and_prevents_retry (test_submission_integration.SubmissionIntegrationTests.test_disk_failure_reports_known_job_id_and_prevents_retry) ... ok
+test_dry_run_and_decline_do_not_create_receipts (test_submission_integration.SubmissionIntegrationTests.test_dry_run_and_decline_do_not_create_receipts) ... ok
+test_known_rejection_continues_batch_and_returns_failure (test_submission_integration.SubmissionIntegrationTests.test_known_rejection_continues_batch_and_returns_failure) ... ok
+test_main_propagates_exit_status (test_submission_integration.SubmissionIntegrationTests.test_main_propagates_exit_status) ... ok
+test_real_second_log_failure_retains_acceptance_and_guard (test_submission_integration.SubmissionIntegrationTests.test_real_second_log_failure_retains_acceptance_and_guard) ... ok
+test_uncertain_stops_batch_and_blocks_retry_before_apply (test_submission_integration.SubmissionIntegrationTests.test_uncertain_stops_batch_and_blocks_retry_before_apply) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 0.110s
+
+OK

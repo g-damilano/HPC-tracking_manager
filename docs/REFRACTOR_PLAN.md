@@ -95,3 +95,6 @@ See [HPC-PY-I01-R01](receipts/2026-12-03-preparation-boundary.md). I00 Python ba
 
 ## I03 checkpoint
 See [HPC-PY-I03-R01](receipts/2026-12-03-pbs-isolation.md). Per-job PBS planning and isolated staging are implemented, with 8 component and 3 exact-class bridge tests passing. Full integrated suite and native host remain HOLD. The next required frontier is complete candidate replay and I05 scheduler outcome/history, followed by I06. Retain the single launcher plus companion pbs_job.py. The stock runtime and custom-template limitations are in the receipt.
+
+## I05 checkpoint
+See [HPC-PY-I05-R01](receipts/2026-12-03-submission-outcomes.md). Scheduler outcomes, durable per-attempt receipts and unresolved-path guards are implemented; 19 focused controls passed (13 component, 6 extracted manager bridge). Full candidate replay and intended-host qualification remain held. Next: full regression and Bash replay, remaining input/site/reconciliation decisions, I06 installation and rollback. Keep the launcher with pbs_job.py and submission.py. Legacy logs are projections; accepted does not mean the calculation completed. No live submissions or automatic retry of uncertain outcomes.

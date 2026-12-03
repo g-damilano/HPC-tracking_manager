@@ -6,6 +6,7 @@ on:
     paths:
       - hpc_job_submitter.py
       - pbs_job.py
+      - submission.py
       - gf
       - tests/**
       - .github/workflows/offline-characterization.yml
@@ -27,14 +28,14 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
-          git ls-tree HEAD gf hpc_job_submitter.py pbs_job.py tests
+          git ls-tree HEAD gf hpc_job_submitter.py pbs_job.py submission.py tests
       - name: Environment and syntax
         shell: bash
         run: |
           python3 --version
           bash --version | head -1
           sed --version | head -1
-          python3 -m py_compile hpc_job_submitter.py pbs_job.py
+          python3 -m py_compile hpc_job_submitter.py pbs_job.py submission.py
       - name: Characterization (temporary paths and fake scheduler)
         shell: bash
         run: python3 -m unittest discover -s tests -v

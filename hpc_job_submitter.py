@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from pbs_job import PBSJobPlan, prepare_job as prepare_pbs_job, render_resources
+from submission import AttemptJournal, SubmissionResult, execute_qsub
 
 # --------------------------------------------------------------------------------------
 # Terminal colours (mirroring the bash implementation)
@@ -493,12 +494,6 @@ class PBSScriptManager:
 # --------------------------------------------------------------------------------------
 
 
-@dataclass
-class SubmissionResult:
-    succeeded: bool
-    output: str
-
-
 class Scheduler(ABC):
     @abstractmethod
     def submit(self, command: Sequence[str]) -> SubmissionResult:
@@ -506,16 +501,13 @@ class Scheduler(ABC):
 
 
 class PBSScheduler(Scheduler):
-    """Execute qsub commands."""
+    """Execute qsub once; ambiguous responses are not proof of rejection."""
+
+    def __init__(self, timeout: float = 120) -> None:
+        self.timeout = timeout
 
     def submit(self, command: Sequence[str]) -> SubmissionResult:
-        try:
-            result = subprocess.run(command, check=False, capture_output=True, text=True)
-        except FileNotFoundError:
-            return SubmissionResult(False, "qsub command not found. Please ensure the PBS client tools are installed.")
-
-        output = (result.stdout or result.stderr or "").strip()
-        return SubmissionResult(result.returncode == 0, output)
+        return execute_qsub(command, timeout=self.timeout)
 
 
 # --------------------------------------------------------------------------------------
@@ -531,14 +523,18 @@ class JobLogger:
         for log in (self.paths.log_file, self.paths.full_log_file):
             with log.open("a") as handle:
                 handle.write(message + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
 
-    def log_line(self, qsub_output: str, job_name: str) -> str:
+    def log_line(self, qsub_output: str, job_name: str, work_dir: Optional[Path] = None) -> str:
         timestamp = datetime.now(timezone.utc).strftime("%d/%m - %H:%M")
-        work_dir = str(Path.cwd())
+        work_dir = str(work_dir if work_dir is not None else Path.cwd())
         prefix = "/work/gd2613/jobs/"
         if work_dir.startswith(prefix):
             work_dir = work_dir[len(prefix) :]
-        return f"{timestamp} | {qsub_output} | {job_name} | {work_dir}"
+        def escape(value: str) -> str:
+            return value.replace("%", "%25").replace("|", "%7C").replace("\r", "%0D").replace("\n", "%0A")
+        return " | ".join((timestamp, escape(qsub_output), escape(job_name), escape(work_dir)))
 
     def show(self, selector: str) -> None:
         selector = selector.strip()
@@ -701,11 +697,12 @@ class GaussianJobManager:
         self.corrector = corrector
         self.scheduler = scheduler
         self.logger = logger
+        self.journal = AttemptJournal(paths.bin_dir / ".gf-receipts")
 
     def prepare_environment(self, settings: SubmitSettings) -> None:
         self.paths.ensure_support_files()
 
-    def process_jobs(self, files: Sequence[str], settings: SubmitSettings) -> None:
+    def process_jobs(self, files: Sequence[str], settings: SubmitSettings) -> int:
         if not files:
             print_usage()
             sys.exit(0)
@@ -718,6 +715,7 @@ class GaussianJobManager:
         template = self.script_manager.read_template()
         plans = [self.script_manager.plan(template, job.path, settings) for job in prepared]
 
+        batch_status = 0
         for job, plan in zip(prepared, plans):
             path = job.path
             command = plan.command("<temporary PBS script>")
@@ -736,19 +734,42 @@ class GaussianJobManager:
                 continue
 
             job.check_unchanged()
-            with plan.staged_command() as staged:
-                self.prepare_environment(settings)
-                job.apply()
-                result = self.scheduler.submit(staged)
+            report = None
+            try:
+                with plan.staged_command() as staged:
+                    self.prepare_environment(settings)
+                    report = self.journal.submit_once(
+                        path=path, proposed=job.proposed, script=plan.script,
+                        command=staged, apply=job.apply, submit=self.scheduler.submit,
+                        log=lambda job_id: self.logger.append(
+                            self.logger.log_line(job_id, path.stem, path.absolute().parent)),
+                    )
+            except (OSError, ValueError) as exc:
+                if report is not None and report.result.succeeded:
+                    print(f"Accepted job {report.result.job_id}; receipt: {report.receipt}", file=sys.stderr)
+                print(f"Submission blocked or bookkeeping failed: {exc}", file=sys.stderr)
+                print(f"Inspect {self.journal.root} before retrying.", file=sys.stderr)
+                return 2
+
+            result = report.result
             if result.output:
-                print(result.output)
+                print(result.output, file=sys.stdout if result.succeeded else sys.stderr)
+            if result.stdout and not result.succeeded:
+                print(f"Scheduler stdout: {result.stdout}", file=sys.stderr)
+            if result.stderr:
+                print(f"Scheduler stderr: {result.stderr}", file=sys.stderr)
+            if report.exit_code == 2:
+                if result.succeeded:
+                    print(f"Job {result.job_id} accepted; history incomplete: {report.history_error}", file=sys.stderr)
+                print(f"Do not retry without reconciliation. Receipt: {report.receipt}", file=sys.stderr)
+                return 2
             if not result.succeeded:
-                print(f"{YELLOW}\n Submission failed \n{NC}")
+                batch_status = 1
+                print(f"Submission not accepted. Receipt: {report.receipt}", file=sys.stderr)
                 continue
 
-            log_line = self.logger.log_line(result.output, path.stem)
-            self.logger.append(log_line)
             print(f"{YELLOW}\n {datetime.now(timezone.utc):%H:%M} - Work sent \n{NC}")
+        return batch_status
 
     @staticmethod
     def _print_proposed_changes(job: PreparedInput) -> None:
@@ -911,15 +932,15 @@ def build_app() -> Tuple[GaussianJobCLI, GaussianJobManager, SubmitSettings]:
     return cli, manager, settings
 
 
-def main(argv: Sequence[str]) -> None:
+def main(argv: Sequence[str]) -> int:
     cli, manager, settings = build_app()
     result = cli.parse(argv, settings)
-    manager.process_jobs(result.files, result.settings)
+    return manager.process_jobs(result.files, result.settings)
 
 
 def entry_point() -> None:
     try:
-        main(sys.argv[1:])
+        sys.exit(main(sys.argv[1:]))
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
