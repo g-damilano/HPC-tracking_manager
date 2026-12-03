@@ -162,3 +162,23 @@ Keep `hpc_job_submitter.py`, `pbs_job.py` and `submission.py` together. From the
 ### Submission outcomes (development branch)
 
 The Python command returns 0 for completed submission bookkeeping or non-submitting preview/decline; 1 for known nonacceptance; 2 for an uncertain attempt or incomplete bookkeeping. Accepted means a confirmed submission response, not a completed calculation. The PBS adapter waits up to 120 seconds for qsub and treats ambiguous replies conservatively. Before apply/submit, the tool reserves the resolved input path in `~/bin/.gf-receipts/pending`; attempt JSON records are kept in `~/bin/.gf-receipts/attempts`. These are private local files; do not upload them. The existing `.wlog` and `.wulog` remain compatible for ordinary paths. Percent signs and delimiter characters are escaped in new entries. If history writing fails or submission is uncertain, stop and inspect the printed receipt/guard; do not retry until the site accounting and history have been reconciled by an authorized operator. See [I05 receipt and limits](docs/receipts/2026-12-03-submission-outcomes.md). This remains an unqualified development branch, not a live installation.
+
+### Build a standalone Python command (offline development)
+
+From the repository root, using the same Python interpreter as the tests:
+
+```sh
+python3 build_gf.py build --directory dist
+./dist/gf-python --help
+./dist/gf-python --dry-run sample.com
+```
+
+The last command requires an existing synthetic Gaussian input in the current directory. Dry-run does not submit or change the input. The executable contains the three runtime modules and their SHA-256 manifest. Build refuses to overwrite an existing gf-python, including a dangling symlink. The builder does not install anything by default. The original Bash gf, presets, site template, logs and receipt records remain unchanged. Python 3.9+ is the declared minimum; actual offline replay used Python 3.13.5. POSIX same-filesystem hard links are required for no-clobber publication.
+
+After separate intended-host qualification and authorization, a side-by-side build can use `python3 build_gf.py build --directory "$HOME/bin"`. Do not replace the original gf during development. To roll back a build, use `python3 build_gf.py remove --directory dist --sha256 <full-build-sha256>` (or specify the exact directory used for the side-by-side build); replace the placeholder with the SHA-256 printed by that build. Remove refuses a mismatched digest or a non-regular target. It removes only gf-python, not job data or history. These operations assume a trusted directory; concurrent external edits and site filesystem semantics remain unqualified.
+
+### Artifact preservation and qualification
+
+For the recognized stock runner, the distinct work and scratch directories are compared by content before and after Gaussian execution. Unchanged scratch artifacts are not published. If scratch and work-directory results conflict, the work-directory result is retained and the scratch result is staged in a private .gf-recovery.* directory with an explicit error. This requires sha256sum and mktemp on the compute host and does not change a custom site's executable body. Do not treat synthetic tests as proof of actual Gaussian scratch semantics or arbitrary concurrent/crash recovery.
+
+The I06 candidate passed the complete inherited suite and 14 additional controls (76 total); see [I06 receipt](docs/receipts/2026-12-03-integrated-packaging.md) and [replay evidence](docs/evidence/2026-12-03-i06-replay.txt). Native HPC operation and actual execution-status tracking remain open. No production installation or submission is authorized by this checkpoint.

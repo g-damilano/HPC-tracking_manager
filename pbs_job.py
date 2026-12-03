@@ -168,20 +168,80 @@ work_dir={q(str(path.parent))}
 stem={q(path.stem)}
 : "${{TMPDIR:?PBS scratch directory is required}}"
 [ -d "$TMPDIR" ] || exit 1
+TMPDIR=$(cd "$TMPDIR" && pwd -P) || exit 1
+export TMPDIR
 cd "$work_dir" || exit 1
+work_dir=$(pwd -P) || exit 1
 {module} || exit 1
-if [ "$TMPDIR" != "$work_dir" ] && [ -r "$work_dir/$stem.chk" ]; then
-    cp "$work_dir/$stem.chk" "$TMPDIR/$stem.chk" || exit 1
+# Compare content, not timestamps; a restored checkpoint is not a new result.
+gf_signature() {{
+    if [ -L "$1" ]; then
+        printf 'Unsupported artifact symlink: %s\n' "$1" >&2
+        return 1
+    elif [ ! -e "$1" ]; then
+        printf 'missing\n'
+    elif [ -f "$1" ]; then
+        sha256sum < "$1"
+    else
+        printf 'Unsupported non-regular artifact: %s\n' "$1" >&2
+        return 1
+    fi
+}}
+gf_publish() {{
+    extension=$1
+    work_before=$2
+    scratch_before=$3
+    src="$TMPDIR/$stem.$extension"
+    dst="$work_dir/$stem.$extension"
+    scratch_after=$(gf_signature "$src") || return 1
+    [ "$scratch_after" != missing ] || return 0
+    [ "$scratch_after" != "$scratch_before" ] || return 0
+    work_after=$(gf_signature "$dst") || work_after=unavailable
+    [ "$scratch_after" != "$work_after" ] || return 0
+    # Stage on the destination filesystem; never truncate the previous result.
+    recovery=$(mktemp -d "$work_dir/.gf-recovery.XXXXXXXX") || return 1
+    candidate="$recovery/$stem.$extension"
+    if ! cp -p "$src" "$candidate"; then
+        printf 'Artifact copy failed; inspect %s\n' "$recovery" >&2
+        return 1
+    fi
+    candidate_signature=$(gf_signature "$candidate") || return 1
+    if [ "$candidate_signature" != "$scratch_after" ]; then
+        printf 'Artifact changed during copy; inspect %s\n' "$candidate" >&2
+        return 1
+    fi
+    work_after=$(gf_signature "$dst") || work_after=unavailable
+    if [ "$work_after" = "$candidate_signature" ]; then
+        rm "$candidate" && rmdir "$recovery" || return 1
+    elif [ "$work_after" = "$work_before" ]; then
+        if ! mv -f "$candidate" "$dst"; then
+            printf 'Artifact publication failed; preserved at %s\n' "$candidate" >&2
+            return 1
+        fi
+        rmdir "$recovery" || return 1
+    else
+        printf 'Artifact conflict: work-directory result retained; scratch result preserved at %s\n' "$candidate" >&2
+        return 1
+    fi
+}}
+if [ "$TMPDIR" != "$work_dir" ]; then
+    command -v sha256sum >/dev/null 2>&1 && command -v mktemp >/dev/null 2>&1 || exit 1
+    chk_before=$(gf_signature "$work_dir/$stem.chk") || exit 1
+    wfx_before=$(gf_signature "$work_dir/$stem.wfx") || exit 1
+    chk_scratch_before=$(gf_signature "$TMPDIR/$stem.chk") || exit 1
+    wfx_scratch_before=$(gf_signature "$TMPDIR/$stem.wfx") || exit 1
+    if [ "$chk_before" != missing ]; then
+        cp "$work_dir/$stem.chk" "$TMPDIR/$stem.chk" || exit 1
+        chk_scratch_before=$(gf_signature "$TMPDIR/$stem.chk") || exit 1
+        [ "$chk_scratch_before" = "$chk_before" ] || exit 1
+    fi
 fi
 g09 "$input"
 gaussian_status=$?
 copy_status=0
 if [ "$TMPDIR" != "$work_dir" ]; then
-    for extension in chk wfx; do
-        if [ -f "$TMPDIR/$stem.$extension" ]; then
-            cp "$TMPDIR/$stem.$extension" "$work_dir/$stem.$extension" || copy_status=1
-        fi
-    done
+    gf_publish chk "$chk_before" "$chk_scratch_before" || copy_status=1
+    gf_publish wfx "$wfx_before" "$wfx_scratch_before" || copy_status=1
 fi
 if [ "$gaussian_status" -ne 0 ]; then
     exit "$gaussian_status"

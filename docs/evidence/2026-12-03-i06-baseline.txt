@@ -1,0 +1,97 @@
+Baseline commit ec9d9db7f110a7152e82bcbe1ef19e867f79ee1c
+Python 3.13.5
+GNU bash, version 5.2.37(1)-release (x86_64-pc-linux-gnu)
+sed (GNU sed) 4.9
+
+Exact recovered source/test blob identities:
+a6d24800b0478aab3a0b88c5b9768326699f7bbd gf
+5e4e6f377c79f71fa54fba9fc6f3088464f45a7f hpc_job_submitter.py
+542d1b4893836d155484585e8a1b873309ffdef7 pbs_job.py
+99694a923b00a21e45a0afb5022b609ff1973fd3 submission.py
+84e5f79ac27b62cad458f60217dad4ca609d55fc tests/target_contract.py
+85b4297a737146f498898ea98de20f624370425f tests/test_characterization.py
+0bc06b82a6f33e37319dd60dace4c62fe24b32ff tests/test_pbs_integration.py
+65360d185f7a5aa80539ed9ee64398da99c90eb6 tests/test_pbs_job.py
+71137164e8e2b2c4c6bf73ca9a624ac78b266bcd tests/test_safe_preparation.py
+20ab3e8d6b88f189709612ab6fa0d90851806366 tests/test_submission.py
+61de1fd8162b216f7bfd08dd58234a96b28f3c40 tests/test_submission_integration.py
+Compile:
+PASS
+Full inherited unittest discovery:
+test_decimal_units (test_characterization.BaselineTests.test_decimal_units) ... ok
+test_defaults (test_characterization.BaselineTests.test_defaults) ... ok
+test_dry_run_never_calls_scheduler (test_characterization.BaselineTests.test_dry_run_never_calls_scheduler) ... ok
+test_existing_gaussian_directives (test_characterization.BaselineTests.test_existing_gaussian_directives) ... ok
+test_failed_submission_not_logged_as_success (test_characterization.BaselineTests.test_failed_submission_not_logged_as_success) ... rejected
+Submission not accepted. Receipt: /tmp/tmpp51_x3a0/bin/.gf-receipts/attempts/9c6b66d72d6d4f56b975d58ec18db540.json
+ok
+test_force_priority_and_multiple_inputs (test_characterization.BaselineTests.test_force_priority_and_multiple_inputs) ... ok
+test_interactive_refusal_never_calls_scheduler (test_characterization.BaselineTests.test_interactive_refusal_never_calls_scheduler) ... ok
+test_interspersed_flags_and_preset_overrides (test_characterization.BaselineTests.test_interspersed_flags_and_preset_overrides) ... ok
+test_no_correction_byte_preservation (test_characterization.BaselineTests.test_no_correction_byte_preservation) ... ok
+test_pbs_resources_and_public (test_characterization.BaselineTests.test_pbs_resources_and_public) ... ok
+test_preset_roundtrip (test_characterization.BaselineTests.test_preset_roundtrip) ... ok
+test_successful_submission_and_dual_log (test_characterization.BaselineTests.test_successful_submission_and_dual_log) ... ok
+test_legacy_submission_reaches_only_fake_qsub (test_characterization.BashReferenceTests.test_legacy_submission_reaches_only_fake_qsub) ... ok
+test_custom_template_incompatible_second_job_blocks_entire_batch (test_pbs_integration.PBSIntegrationTests.test_custom_template_incompatible_second_job_blocks_entire_batch) ... ok
+test_manager_stages_unique_scripts_without_mutating_site_template (test_pbs_integration.PBSIntegrationTests.test_manager_stages_unique_scripts_without_mutating_site_template) ... ok
+test_preview_has_no_staging_or_submission (test_pbs_integration.PBSIntegrationTests.test_preview_has_no_staging_or_submission) ... ok
+test_custom_template_retains_body_and_legacy_argument (test_pbs_job.PBSJobTests.test_custom_template_retains_body_and_legacy_argument) ... ok
+test_gaussian_failure_not_masked_by_artifact_copy (test_pbs_job.PBSJobTests.test_gaussian_failure_not_masked_by_artifact_copy) ... ok
+test_missing_directives_inserted_before_executable_body (test_pbs_job.PBSJobTests.test_missing_directives_inserted_before_executable_body) ... ok
+test_module_failure_prevents_gaussian_execution (test_pbs_job.PBSJobTests.test_module_failure_prevents_gaussian_execution) ... ok
+test_no_side_effects_during_planning_and_staging_cleanup (test_pbs_job.PBSJobTests.test_no_side_effects_during_planning_and_staging_cleanup) ... ok
+test_resource_header_and_site_options (test_pbs_job.PBSJobTests.test_resource_header_and_site_options) ... ok
+test_stock_runner_replays_exact_filename_and_checkpoint_copy (test_pbs_job.PBSJobTests.test_stock_runner_replays_exact_filename_and_checkpoint_copy) ... ok
+test_unsupported_or_conflicting_resources_are_not_silently_replaced (test_pbs_job.PBSJobTests.test_unsupported_or_conflicting_resources_are_not_silently_replaced) ... ok
+test_ambiguous_inputs_refused_with_no_correction_escape (test_safe_preparation.PreparationTests.test_ambiguous_inputs_refused_with_no_correction_escape) ... ok
+test_byte_preservation_of_non_target_scientific_sections (test_safe_preparation.PreparationTests.test_byte_preservation_of_non_target_scientific_sections) ... ok
+test_changed_input_during_review_is_not_overwritten_or_submitted (test_safe_preparation.PreparationTests.test_changed_input_during_review_is_not_overwritten_or_submitted) ... ok
+test_dry_run_interactive_flag_never_prompts (test_safe_preparation.PreparationTests.test_dry_run_interactive_flag_never_prompts) ... ok
+test_eof_declines_without_side_effects (test_safe_preparation.PreparationTests.test_eof_declines_without_side_effects) ... ok
+test_fresh_home_read_only_cli_paths (test_safe_preparation.PreparationTests.test_fresh_home_read_only_cli_paths) ... ok
+test_grouped_flags_and_aliases (test_safe_preparation.PreparationTests.test_grouped_flags_and_aliases) ... ok
+test_invalid_cli_inputs_and_editor_combinations (test_safe_preparation.PreparationTests.test_invalid_cli_inputs_and_editor_combinations) ... ok
+test_invalid_settings_do_not_write (test_safe_preparation.PreparationTests.test_invalid_settings_do_not_write) ... ok
+test_later_invalid_gaussian_input_prevents_first_submission (test_safe_preparation.PreparationTests.test_later_invalid_gaussian_input_prevents_first_submission) ... ok
+test_no_maxdisk_insertion_when_route_does_not_specify_it (test_safe_preparation.PreparationTests.test_no_maxdisk_insertion_when_route_does_not_specify_it) ... ok
+test_preflight_later_missing_file_prevents_first_submission (test_safe_preparation.PreparationTests.test_preflight_later_missing_file_prevents_first_submission) ... ok
+test_preview_is_proposed_content_and_apply_follows_confirmation (test_safe_preparation.PreparationTests.test_preview_is_proposed_content_and_apply_follows_confirmation) ... ok
+test_acceptance_durable_before_legacy_logs_and_guard_released (test_submission.JournalTests.test_acceptance_durable_before_legacy_logs_and_guard_released) ... ok
+test_apply_failure_is_known_not_submitted (test_submission.JournalTests.test_apply_failure_is_known_not_submitted) ... ok
+test_interrupted_adapter_is_uncertain (test_submission.JournalTests.test_interrupted_adapter_is_uncertain) ... ok
+test_interrupted_apply_records_non_submission_and_propagates_interrupt (test_submission.JournalTests.test_interrupted_apply_records_non_submission_and_propagates_interrupt) ... ok
+test_known_rejection_releases_guard_without_success_log (test_submission.JournalTests.test_known_rejection_releases_guard_without_success_log) ... ok
+test_partial_log_failure_keeps_accepted_receipt_and_blocks_retry (test_submission.JournalTests.test_partial_log_failure_keeps_accepted_receipt_and_blocks_retry) ... ok
+test_receipt_write_failure_keeps_guard_and_never_logs (test_submission.JournalTests.test_receipt_write_failure_keeps_guard_and_never_logs) ... ok
+test_reservation_is_exclusive_and_aliases_share_guard (test_submission.JournalTests.test_reservation_is_exclusive_and_aliases_share_guard) ... ok
+test_uncertain_guards_survive_new_process_and_prevent_retry (test_submission.JournalTests.test_uncertain_guards_survive_new_process_and_prevent_retry) ... ok
+test_ambiguous_replies_are_not_accepted (test_submission.OutcomeTests.test_ambiguous_replies_are_not_accepted) ... ok
+test_confirmed_stdout_id_only (test_submission.OutcomeTests.test_confirmed_stdout_id_only) ... ok
+test_legacy_constructor_requires_valid_id (test_submission.OutcomeTests.test_legacy_constructor_requires_valid_id) ... ok
+test_local_start_failure_vs_timeout (test_submission.OutcomeTests.test_local_start_failure_vs_timeout) ... ok
+test_disk_failure_reports_known_job_id_and_prevents_retry (test_submission_integration.SubmissionIntegrationTests.test_disk_failure_reports_known_job_id_and_prevents_retry) ... ok
+test_dry_run_and_decline_do_not_create_receipts (test_submission_integration.SubmissionIntegrationTests.test_dry_run_and_decline_do_not_create_receipts) ... ok
+test_known_rejection_continues_batch_and_returns_failure (test_submission_integration.SubmissionIntegrationTests.test_known_rejection_continues_batch_and_returns_failure) ... ok
+test_main_propagates_exit_status (test_submission_integration.SubmissionIntegrationTests.test_main_propagates_exit_status) ... ok
+test_real_second_log_failure_retains_acceptance_and_guard (test_submission_integration.SubmissionIntegrationTests.test_real_second_log_failure_retains_acceptance_and_guard) ... ok
+test_uncertain_stops_batch_and_blocks_retry_before_apply (test_submission_integration.SubmissionIntegrationTests.test_uncertain_stops_batch_and_blocks_retry_before_apply) ... ok
+
+----------------------------------------------------------------------
+Ran 56 tests in 3.483s
+
+OK
+discovery exit=0
+Target-contract suite:
+test_dry_run_does_not_mutate_input_or_template (target_contract.TargetContractTests.test_dry_run_does_not_mutate_input_or_template) ... ok
+test_dry_run_not_log (target_contract.TargetContractTests.test_dry_run_not_log) ... ok
+test_grouped_short_boolean_flags (target_contract.TargetContractTests.test_grouped_short_boolean_flags) ... ok
+test_help_does_not_initialize_support_files (target_contract.TargetContractTests.test_help_does_not_initialize_support_files) ... ok
+test_maxdisk_not_appended_after_scientific_input (target_contract.TargetContractTests.test_maxdisk_not_appended_after_scientific_input) ... ok
+test_refusal_does_not_mutate_input_or_template (target_contract.TargetContractTests.test_refusal_does_not_mutate_input_or_template) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.854s
+
+OK
+target exit=0

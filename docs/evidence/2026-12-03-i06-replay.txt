@@ -1,0 +1,108 @@
+I06 exact-source replay evidence. Baseline full verbose log SHA-256: 781322bd2ef8e5ca46682dfef10e5c46d5124e5c6cbfa75f90cb200d88ae5dec
+Baseline log excerpt (environment, exact file hashes, Bash test result, suite summaries; all other per-test lines omitted):
+Baseline commit ec9d9db7f110a7152e82bcbe1ef19e867f79ee1c
+Python 3.13.5
+GNU bash, version 5.2.37(1)-release (x86_64-pc-linux-gnu)
+sed (GNU sed) 4.9
+
+Exact recovered source/test blob identities:
+a6d24800b0478aab3a0b88c5b9768326699f7bbd gf
+5e4e6f377c79f71fa54fba9fc6f3088464f45a7f hpc_job_submitter.py
+542d1b4893836d155484585e8a1b873309ffdef7 pbs_job.py
+99694a923b00a21e45a0afb5022b609ff1973fd3 submission.py
+84e5f79ac27b62cad458f60217dad4ca609d55fc tests/target_contract.py
+85b4297a737146f498898ea98de20f624370425f tests/test_characterization.py
+0bc06b82a6f33e37319dd60dace4c62fe24b32ff tests/test_pbs_integration.py
+65360d185f7a5aa80539ed9ee64398da99c90eb6 tests/test_pbs_job.py
+71137164e8e2b2c4c6bf73ca9a624ac78b266bcd tests/test_safe_preparation.py
+20ab3e8d6b88f189709612ab6fa0d90851806366 tests/test_submission.py
+61de1fd8162b216f7bfd08dd58234a96b28f3c40 tests/test_submission_integration.py
+Compile:
+PASS
+Full inherited unittest discovery:
+test_legacy_submission_reaches_only_fake_qsub (test_characterization.BashReferenceTests.test_legacy_submission_reaches_only_fake_qsub) ... ok
+Ran 56 tests in 3.483s
+OK
+discovery exit=0
+Target-contract suite:
+Ran 6 tests in 0.854s
+OK
+target exit=0
+
+NO_CHANGE artifact conflict experiment (full captured output):
+test_conflicting_changes_preserve_both_and_return_failure (test_artifact_conflicts.ArtifactConflictTests.test_conflicting_changes_preserve_both_and_return_failure) ... FAIL
+test_identical_changed_outputs_are_not_a_conflict (test_artifact_conflicts.ArtifactConflictTests.test_identical_changed_outputs_are_not_a_conflict) ... ok
+test_only_scratch_changed_is_copied_back (test_artifact_conflicts.ArtifactConflictTests.test_only_scratch_changed_is_copied_back) ... ok
+test_unchanged_preexisting_scratch_wavefunction_not_admitted (test_artifact_conflicts.ArtifactConflictTests.test_unchanged_preexisting_scratch_wavefunction_not_admitted) ... FAIL
+test_unchanged_restored_scratch_must_not_overwrite_workdir_output (test_artifact_conflicts.ArtifactConflictTests.test_unchanged_restored_scratch_must_not_overwrite_workdir_output) ... FAIL
+
+======================================================================
+FAIL: test_conflicting_changes_preserve_both_and_return_failure (test_artifact_conflicts.ArtifactConflictTests.test_conflicting_changes_preserve_both_and_return_failure)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/hpc_i06/tests/test_artifact_conflicts.py", line 67, in test_conflicting_changes_preserve_both_and_return_failure
+    self.assertNotEqual(result.returncode, 0)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 == 0
+
+======================================================================
+FAIL: test_unchanged_preexisting_scratch_wavefunction_not_admitted (test_artifact_conflicts.ArtifactConflictTests.test_unchanged_preexisting_scratch_wavefunction_not_admitted)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/hpc_i06/tests/test_artifact_conflicts.py", line 78, in test_unchanged_preexisting_scratch_wavefunction_not_admitted
+    self.assertFalse((self.work / 'sample.wfx').exists())
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True is not false
+
+======================================================================
+FAIL: test_unchanged_restored_scratch_must_not_overwrite_workdir_output (test_artifact_conflicts.ArtifactConflictTests.test_unchanged_restored_scratch_must_not_overwrite_workdir_output)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/hpc_i06/tests/test_artifact_conflicts.py", line 62, in test_unchanged_restored_scratch_must_not_overwrite_workdir_output
+    self.assertEqual(self.chk.read_bytes(), b'new work checkpoint')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: b'original checkpoint' != b'new work checkpoint'
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.034s
+
+FAILED (failures=3)
+
+Final candidate replay (full captured output):
+Candidate replay: Python, Bash, PBS runner, journal and standalone zip application
+Python 3.13.5
+GNU bash, version 5.2.37(1)-release (x86_64-pc-linux-gnu)
+sed (GNU sed) 4.9
+sha256sum (GNU coreutils) 9.7
+Candidate source and test blob identities:
+a6d24800b0478aab3a0b88c5b9768326699f7bbd gf
+5e4e6f377c79f71fa54fba9fc6f3088464f45a7f hpc_job_submitter.py
+3d1ef91c0b94f9a198451c6b85273ed7345e235a pbs_job.py
+99694a923b00a21e45a0afb5022b609ff1973fd3 submission.py
+315a4aba5b4844f6bbfe7422519913db32052f57 build_gf.py
+84e5f79ac27b62cad458f60217dad4ca609d55fc tests/target_contract.py
+8c69c26e9e0c9f6c5ea45fe5b1779a4842fe0533 tests/test_artifact_conflicts.py
+cee5a3e891c69421b64b93521df016882b44c446 tests/test_build_gf.py
+85b4297a737146f498898ea98de20f624370425f tests/test_characterization.py
+0bc06b82a6f33e37319dd60dace4c62fe24b32ff tests/test_pbs_integration.py
+65360d185f7a5aa80539ed9ee64398da99c90eb6 tests/test_pbs_job.py
+71137164e8e2b2c4c6bf73ca9a624ac78b266bcd tests/test_safe_preparation.py
+20ab3e8d6b88f189709612ab6fa0d90851806366 tests/test_submission.py
+61de1fd8162b216f7bfd08dd58234a96b28f3c40 tests/test_submission_integration.py
+Compile PASS
+Full unittest discovery:
+rejected
+Submission not accepted. Receipt: /tmp/tmpdnzyk1fz/bin/.gf-receipts/attempts/f1cd4e2976a1423fb27f86144a1ceac4.json
+----------------------------------------------------------------------
+Ran 70 tests in 4.475s
+
+OK
+discovery exit=0
+Target contracts:
+----------------------------------------------------------------------
+Ran 6 tests in 0.638s
+
+OK
+target exit=0
+Built dist/gf-python
+SHA-256: 703e4cc4001e795a62ea704d0ea4a3429b4ede43797b852d904cf3088bf8c337
