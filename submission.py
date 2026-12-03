@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -132,6 +133,109 @@ class AttemptJournal:
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
+
+    @staticmethod
+    def _inspection_record(path: Path, *, guard: bool) -> dict:
+        # Do not follow links or accept nonregular records in local recovery state.
+        if path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("not a regular journal record")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("schema") != 1:
+            raise ValueError("unsupported journal record schema")
+        attempt = data.get("attempt_id")
+        canonical = data.get("input_path")
+        if not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt):
+            raise ValueError("invalid attempt identifier")
+        if not isinstance(canonical, str) or not Path(canonical).is_absolute() or "\x00" in canonical:
+            raise ValueError("invalid recorded input path")
+        if not isinstance(data.get("created_utc"), str) or not data["created_utc"]:
+            raise ValueError("missing creation timestamp")
+        for field in ("input_sha256", "script_sha256"):
+            if not isinstance(data.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", data[field]):
+                raise ValueError(f"invalid {field}")
+        expected = hashlib.sha256(os.fsencode(canonical)).hexdigest() if guard else attempt
+        if path.name != expected + ".json":
+            raise ValueError("record filename does not match its identity")
+        if guard:
+            if data.get("state") != "pending":
+                raise ValueError("invalid guard state")
+        else:
+            state, history = data.get("state"), data.get("history")
+            if state == ACCEPTED:
+                if not isinstance(data.get("job_id"), str) or not JOB_ID.fullmatch(data["job_id"]):
+                    raise ValueError("accepted record lacks a valid job ID")
+                if history not in ("pending", "complete", "incomplete"):
+                    raise ValueError("invalid accepted history state")
+            elif state not in (REJECTED, UNCERTAIN) or history != "not_applicable" or data.get("job_id") is not None:
+                raise ValueError("invalid submission outcome record")
+        return data
+
+    def inspect(self, *, pending_only: bool = False, attempt_id: Optional[str] = None) -> dict:
+        """Read local evidence only; never query the scheduler or clear a guard.
+
+        The directory reads are not a transactional snapshot. An active or
+        interrupted guard is not evidence that the job was rejected.
+        """
+        if attempt_id is not None and not re.fullmatch(r"[0-9a-f]{32}", attempt_id):
+            raise ValueError("Use the full 32-character lowercase attempt identifier")
+        issues = []
+        records = {"pending": {}, "attempts": {}}
+        if self.root.is_symlink():
+            raise ValueError(f"Refusing linked journal directory: {self.root}")
+        for kind in records:
+            directory = self.root / kind
+            try:
+                if directory.is_symlink():
+                    raise ValueError("linked journal directory")
+                paths = sorted(directory.iterdir())
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                issues.append(f"{directory}: {exc}")
+                continue
+            for path in paths:
+                # Interrupted receipt stages are evidence too, but never valid receipts.
+                if path.suffix != ".json":
+                    issues.append(f"{path}: unrecognised journal entry")
+                    continue
+                try:
+                    data = self._inspection_record(path, guard=kind == "pending")
+                    attempt = data["attempt_id"]
+                    if attempt in records[kind]:
+                        raise ValueError("duplicate attempt identifier")
+                    records[kind][attempt] = (path, data)
+                except (OSError, ValueError, UnicodeError, TypeError) as exc:
+                    issues.append(f"{path}: {exc}")
+        entries = []
+        keys = records["pending"].keys() | records["attempts"].keys()
+        for key in sorted(keys):
+            if attempt_id is not None and key != attempt_id:
+                continue
+            guard_path, guard = records["pending"].get(key, (None, None))
+            receipt_path, receipt = records["attempts"].get(key, (None, None))
+            consistent = True
+            if guard is not None and receipt is not None:
+                fields = ("input_path", "input_sha256", "script_sha256", "created_utc", "argv")
+                consistent = all(guard.get(field) == receipt.get(field) for field in fields)
+                if not consistent:
+                    issues.append(f"Attempt {key}: guard and receipt identities disagree")
+            data = (receipt if consistent else guard) or guard
+            state = data["state"] if consistent else "unknown"
+            history = data.get("history", "unknown") if consistent else "unknown"
+            needs_review = guard is not None or state in (UNCERTAIN, "unknown") or history in ("pending", "incomplete")
+            if guard is None and needs_review:
+                issues.append(f"Attempt {key}: unresolved outcome/history without a matching guard")
+            if pending_only and not needs_review:
+                continue
+            row = dict(attempt_id=key, input_path=data["input_path"], created_utc=data["created_utc"],
+                       submission_state=state, history=history, job_id=data.get("job_id") if consistent else None,
+                       guard=str(guard_path) if guard_path else None,
+                       receipt=str(receipt_path) if receipt_path else None, needs_review=needs_review)
+            if attempt_id is not None:
+                row.update(guard_evidence=guard, receipt_evidence=receipt)
+            entries.append(row)
+        entries.sort(key=lambda row: (row["created_utc"], row["attempt_id"]), reverse=True)
+        return dict(scope="local submission evidence; not live job status", attempts=entries, issues=issues)
 
     def _reserve(self, path: Path, proposed: bytes, command: Sequence[str],
                  script: str) -> tuple[Path, Path, dict]:

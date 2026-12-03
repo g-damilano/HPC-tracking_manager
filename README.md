@@ -182,3 +182,19 @@ After separate intended-host qualification and authorization, a side-by-side bui
 For the recognized stock runner, the distinct work and scratch directories are compared by content before and after Gaussian execution. Unchanged scratch artifacts are not published. If scratch and work-directory results conflict, the work-directory result is retained and the scratch result is staged in a private .gf-recovery.* directory with an explicit error. This requires sha256sum and mktemp on the compute host and does not change a custom site's executable body. Do not treat synthetic tests as proof of actual Gaussian scratch semantics or arbitrary concurrent/crash recovery.
 
 The I06 candidate passed the complete inherited suite and 14 additional controls (76 total); see [I06 receipt](docs/receipts/2026-12-03-integrated-packaging.md) and [replay evidence](docs/evidence/2026-12-03-i06-replay.txt). Native HPC operation and actual execution-status tracking remain open. No production installation or submission is authorized by this checkpoint.
+
+### Input safety and local submission recovery
+
+The Python command stages changed inputs in the same directory, verifies supported file metadata and publishes by replacement. It rejects changes to linked inputs, read-only inputs and duplicate file identities in one batch. Use `--no-correction` or a separate writable copy if a linked input must be retained. Do not modify an input concurrently with submission. Pre-publication failure preserves the original; a directory-sync failure after publication reports the changed file and stops that submission before qsub. Atomic replacement requires appropriate directory permissions and site filesystem semantics.
+
+Inspect local submission evidence without contacting the scheduler or modifying any receipts:
+
+```sh
+./dist/gf-python --attempts
+./dist/gf-python --pending
+./dist/gf-python --attempt <full-32-character-attempt-id>
+```
+
+These commands are separate from submission flags. Output is JSON; the scope is local submission evidence, not actual running/completed job status. A pending guard may belong to an active or interrupted attempt. Structural issues are reported with exit 2; a missing requested ID returns 1; a successful read returns 0 even when some attempts need review. Never clear a guard or retry until the authorized operator establishes the site accounting and history state. No automatic guard clearance or history repair is provided.
+
+See [I09 receipt](docs/receipts/2026-12-03-input-recovery.md) and [raw test evidence](docs/evidence/i09-raw-logs.tar.gz). The exact complete offline candidate passed 97/97 tests. Native host qualification and actual execution-status tracking remain open. No live operation or installation is authorized by this development checkpoint.

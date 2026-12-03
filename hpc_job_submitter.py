@@ -11,10 +11,14 @@ that is easier to reason about, extend and test.
 from __future__ import annotations
 
 import difflib
+import errno
+import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
@@ -84,6 +88,10 @@ USAGE_TEXT = textwrap.dedent(
                             all
                             work ID (e.g. '7197851')
                     prints the log of the jobs sent
+            {BLUE}--attempts{NC}, {BLUE}--pending{NC}
+                    inspect local submission receipts or unresolved attempts (no live query)
+            {BLUE}--attempt{NC} [attempt ID]
+                    show exact local guard and receipt evidence for one attempt
             {BLUE}-r{NC}, {BLUE}--dry-run{NC}
                     show the proposed changes and qsub command without writing or submitting
             {BLUE}--show-summary{NC}
@@ -355,22 +363,110 @@ class PresetManager:
 # --------------------------------------------------------------------------------------
 
 
+def _input_identity(info: os.stat_result) -> Tuple[int, ...]:
+    # Reading may change atime; do not use it as an edit detector.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            info.st_ctime_ns, info.st_mode, info.st_uid, info.st_gid, info.st_nlink)
+
+
+def _read_input_snapshot(path: Path) -> Tuple[bytes, os.stat_result]:
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"Not a regular input file: {path}")
+    with path.open("rb") as handle:
+        opened = os.fstat(handle.fileno())
+        data = handle.read()
+        after = os.fstat(handle.fileno())
+    identity = _input_identity(before)
+    if any(_input_identity(info) != identity for info in (opened, after, path.stat())):
+        raise ValueError(f"Input changed while reading: {path}")
+    return data, before
+
+
+def _input_xattrs(path: Path) -> dict:
+    if not hasattr(os, "listxattr"):
+        return {}
+    try:
+        names = os.listxattr(path, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            return {}
+        raise
+    return {name: os.getxattr(path, name, follow_symlinks=False) for name in names}
+
+
 @dataclass(frozen=True)
 class PreparedInput:
-    """A read-only input snapshot and the exact bytes proposed for application."""
+    """Read-only input snapshot; changed bytes are staged before publication."""
 
     path: Path
     original: bytes
     proposed: bytes
+    identity: Optional[Tuple[int, ...]] = None
 
-    def check_unchanged(self) -> None:
-        if self.path.read_bytes() != self.original:
+    def check_unchanged(self) -> os.stat_result:
+        current, info = _read_input_snapshot(self.path)
+        if current != self.original or (self.identity is not None and
+                                        _input_identity(info) != self.identity):
             raise ValueError(f"Input changed after preparation: {self.path}")
+        return info
+
+    def validate_replacement(self, info: os.stat_result) -> None:
+        if self.original == self.proposed:
+            return
+        if self.path.is_symlink() or info.st_nlink != 1:
+            raise ValueError(f"Cannot replace linked input; use --no-correction or a separate copy: {self.path}")
+        if not info.st_mode & 0o222 or not os.access(self.path, os.W_OK):
+            raise ValueError(f"Input is not writable: {self.path}")
+        if info.st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX):
+            raise ValueError(f"Unsupported special input permission bits: {self.path}")
 
     def apply(self) -> None:
-        self.check_unchanged()
-        if self.original != self.proposed:
-            self.path.write_bytes(self.proposed)
+        info = self.check_unchanged()
+        if self.original == self.proposed:
+            return
+        self.validate_replacement(info)
+        attrs = _input_xattrs(self.path)
+        fd, name = tempfile.mkstemp(prefix=".gf-input-", dir=self.path.parent)
+        stage = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(self.proposed)
+                handle.flush()
+                current = os.fstat(handle.fileno())
+                if (current.st_uid, current.st_gid) != (info.st_uid, info.st_gid):
+                    if not hasattr(os, "fchown"):
+                        raise OSError("Cannot preserve input ownership on this platform")
+                    os.fchown(handle.fileno(), info.st_uid, info.st_gid)
+                os.chmod(stage, stat.S_IMODE(info.st_mode))
+                if hasattr(os, "listxattr"):
+                    for key in _input_xattrs(stage).keys() - attrs.keys():
+                        os.removexattr(stage, key, follow_symlinks=False)
+                    for key, value in attrs.items():
+                        os.setxattr(stage, key, value, follow_symlinks=False)
+                current = os.fstat(handle.fileno())
+                if ((current.st_uid, current.st_gid, stat.S_IMODE(current.st_mode)) !=
+                        (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) or
+                        _input_xattrs(stage) != attrs):
+                    raise OSError("Cannot preserve input file metadata")
+                os.fsync(handle.fileno())
+            # Do not overwrite edits or an inode substitution observed during staging.
+            current = self.check_unchanged()
+            self.validate_replacement(current)
+            if _input_identity(current) != _input_identity(info):
+                raise ValueError(f"Input changed during staging: {self.path}")
+            os.replace(stage, self.path)
+            if os.name == "posix":
+                try:
+                    parent = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(parent)
+                    finally:
+                        os.close(parent)
+                except OSError as exc:
+                    raise OSError(f"Input replaced but directory durability not confirmed: {self.path}") from exc
+        finally:
+            stage.unlink(missing_ok=True)
 
 
 class GaussianInputCorrector:
@@ -394,9 +490,10 @@ class GaussianInputCorrector:
         return b""
 
     def prepare(self, path: Path, settings: SubmitSettings) -> PreparedInput:
-        original = path.read_bytes()
+        original, info = _read_input_snapshot(path)
+        identity = _input_identity(info)
         if not settings.correction_enabled:
-            return PreparedInput(path, original, original)
+            return PreparedInput(path, original, original, identity)
         settings.validate()
         lines = original.splitlines(keepends=True)
         if any(line.strip().lower() == b"--link1--" for line in lines):
@@ -441,7 +538,9 @@ class GaussianInputCorrector:
                     raise ValueError(f"Unsupported MaxDisk value: {path}")
             # No MaxDisk in the route: leave it absent, as the legacy Bash contract specifies.
         proposed = b"".join(missing + header) + route + b"".join(lines[route_end:])
-        return PreparedInput(path, original, proposed)
+        prepared = PreparedInput(path, original, proposed, identity)
+        prepared.validate_replacement(info)
+        return prepared
 
     def correct(self, path: Path, settings: SubmitSettings) -> None:
         if not settings.correction_enabled or not path.exists():
@@ -709,8 +808,14 @@ class GaussianJobManager:
         settings.validate()
         # Validate and prepare the complete requested set before any persistent writes.
         paths = [self._resolve_input_file(raw) for raw in files]
+        identities = set()
         for path in paths:
             self._validate_input_file(path)
+            info = path.stat()
+            identity = (info.st_dev, info.st_ino)
+            if identity in identities:
+                raise ValueError(f"Duplicate input in this batch: {path}")
+            identities.add(identity)
         prepared = [self.corrector.prepare(path, settings) for path in paths]
         template = self.script_manager.read_template()
         plans = [self.script_manager.plan(template, job.path, settings) for job in prepared]
@@ -933,6 +1038,19 @@ def build_app() -> Tuple[GaussianJobCLI, GaussianJobManager, SubmitSettings]:
 
 
 def main(argv: Sequence[str]) -> int:
+    if argv and argv[0] in ("--attempts", "--pending", "--attempt"):
+        detail = argv[0] == "--attempt"
+        if len(argv) != (2 if detail else 1):
+            raise ValueError("Use --attempts, --pending or --attempt ID as a separate command")
+        journal = AttemptJournal(Paths().bin_dir / ".gf-receipts")
+        report = journal.inspect(pending_only=argv[0] == "--pending",
+                                 attempt_id=argv[1] if detail else None)
+        print(json.dumps(report, ensure_ascii=True, indent=2))
+        if report["issues"]:
+            return 2
+        if detail and not report["attempts"]:
+            return 1
+        return 0
     cli, manager, settings = build_app()
     result = cli.parse(argv, settings)
     return manager.process_jobs(result.files, result.settings)
