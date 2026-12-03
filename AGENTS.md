@@ -1,0 +1,26 @@
+# HPC-tracking_manager — development instructions
+
+## Objective
+Continue the existing Bash-to-Python migration. Deliver a qualified, maintainable Python replacement for the established Gaussian/PBS submission workflow. Keep the user-facing operation simple. Do not reimplement the existing Python port from scratch.
+
+Start at [the refactoring plan](docs/REFRACTOR_PLAN.md) and [initial handoff receipt](docs/receipts/2026-12-03-handoff.md). The original baseline is commit 02d53daf1049a52b73b99b6505a7c93487286f17. Read both `gf` and `hpc_job_submitter.py` at that commit. Use the current branch, not an assumed fresh baseline.
+
+## Execution
+- Recover the exact author-supplied Adaptive Role-Gated Development Orchestration v0.3 from authorized local/private custody (SHA-256 8e0522f9b5df3687e38c91e98cf664eae46203f2e3ab8d42b6d6277495628dd7). Do not publish the private method library in this public repository. Use source-defined procedures where recovered; record missing authority and any substitute explicitly.
+- First run the offline characterization suite. Record actual environment, commands, counts, failures, and limitations. Run the target contract probes separately; they are not baseline acceptance claims.
+- Interpret the Bash source, README, and existing Python features together. Preserve useful behavior and existing interfaces; do not reproduce defects simply for textual equivalence. Label each changed behavior and its evidence.
+- Select one small coherent increment from the dependency frontier. Implement it with focused tests, then run affected and regression tests. Use separate reviewer reasoning; do not claim independent agents unless they actually run.
+- Use the same evidence to update the requirement, implementation, test and decision records. Avoid repeating already valid work.
+- Commit small, recoverable changes on this branch. Check branch head before each write; never force-push or merge into main without explicit authorization. Verify the commit and changed paths by exact readback. Maintain the plan and append receipts under docs/receipts/.
+- Use standard-library Python where practical; no new dependencies unless a demonstrated need warrants them. Keep a single simple entry point. Split modules when there is a clear ownership or testability benefit, not merely to reduce line count.
+- All development tests must use temporary directories, synthetic input files and fake/mocked scheduler calls. Never run real qsub, qstat, qdel, Gaussian, or edit the real user's ~/bin, presets, job inputs or logs during development. No deployment, scheduler access, or real jobs authorized.
+- Do not put private conversation content, HPC credentials, real job logs, or personal data into this public repo.
+
+## First commands
+From the repository root:
+```sh
+python -m py_compile hpc_job_submitter.py
+python -m unittest discover -s tests -v
+python -m unittest discover -s tests -p 'target_contract.py' -v
+```
+Run the Bash characterization only on a POSIX environment with Bash and GNU-compatible sed; skip with an explicit environment reason elsewhere. A failing target probe is work to resolve, not permission to weaken the contract. Product closure requires actual replay and a separately authorized cluster acceptance gate; do not treat offline tests as proof of cluster operation.

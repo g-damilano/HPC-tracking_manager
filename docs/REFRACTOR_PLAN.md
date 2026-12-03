@@ -1,0 +1,90 @@
+# Python migration — specification, development frontier and acceptance
+
+## Scope and source authority
+
+Objective: finish the refactoring of the existing Bash helper into a Python tool that preserves the intended Gaussian/PBS submission and history workflow, can be tested offline, and is straightforward to maintain and install. Existing Python enhancements are part of the preservation scope. Current authorization is for offline development and OpenCode handoff, not HPC deployment or new live operations.
+
+Baseline: [02d53daf1049a52b73b99b6505a7c93487286f17](https://github.com/g-damilano/HPC-tracking_manager/commit/02d53daf1049a52b73b99b6505a7c93487286f17); previous [PR #1](https://github.com/g-damilano/HPC-tracking_manager/pull/1) merged 2025-10-05. Source identities:
+- `gf`: a6d24800b0478aab3a0b88c5b9768326699f7bbd
+- `hpc_job_submitter.py`: 345bf369c3a7763a1369241387e74db58177edae
+- `README.md`: 12078e1417bb2626c41ff17dfbe43c814528f20a
+
+Authority: executable source establishes observed behavior; README and help establish documented behavior; neither establishes the intended resolution of every conflict. Use existing working behavior as the NO_CHANGE comparator. The following new target behaviors are proposed engineering requirements, not historical user acceptance.
+
+## Functional coverage ledger
+
+Status in this snapshot: implemented means present in source; no test execution is claimed. Use these IDs in future receipts.
+
+| ID | Capability | Existing source owner | State / next discriminating test |
+|---|---|---|---|
+| R01 | Defaults, short and long flags, options before/after files | SubmitSettings, GaussianJobCLI | Source present. Freeze defaults; compare actual Bash and README. Test ordered preset overrides, grouped short flags, missing/invalid values, -- and help. |
+| R02 | Memory/disk units and resources | UnitParser, SubmitSettings | Decimal GB=1000 MB; default 47988 MB; Gaussian memory floor(75%). Reject invalid/nonpositive values; decide walltime validation and upper bounds using evidence. |
+| R03 | Six-field presets, show/set/load | Preset, PresetManager | Preserve file compatibility and stable 1-based selection; test malformed rows, comments, editor invocation and invalid index. |
+| R04 | Gaussian input preparation | GaussianInputCorrector | Preserve scientific content outside targeted directives, line endings where possible, and input bytes on no-correction. Test missing/case-varied/exact keys, whitespace, duplicate keys, route, Link1 and checkpoint cases. Do not silently change multi-step semantics. |
+| R05 | PBS configuration and PUBLIC queue | PBSScriptManager, DEFAULT_SCRIPT_TEMPLATE | Preserve resource requests, queue omission and module behavior; render per invocation/job without shared mutable script state. Validate directives before first executable line and preserve custom site templates. |
+| R06 | Submit one or more valid .com jobs | GaussianJobManager, PBSScheduler | Test exact argv, 15-character name, explicit priority only, paths incl. nested filenames, missing input, success/failure/ambiguous outcome and multi-job policy. |
+| R07 | Dry-run, quiet, prompt, refusal | GaussianJobCLI, GaussianJobManager | Proposed: dry-run/help read-only; refusal leaves original input unchanged. No live calls during dry-run. Preview proposed changes, not already mutated inputs. Keep quiet submission available. |
+| R08 | Submission history and log lookup | JobLogger | Preserve existing .wlog/.wulog format and location (source: ~/bin); test exact successful receipt, failure, empty output, both logs, legacy ID lookup and write error. Never resubmit automatically after uncertain scheduler acceptance. |
+| R09 | Batch execution and file staging | DEFAULT_SCRIPT_TEMPLATE | Prove input variable-to-file contract in a fake work directory. Test module invocation, checkpoint restore, .chk/.wfx copy-back, paths and failure propagation. Keep shell where PBS requires a shell job script; do not migrate the cluster runtime blindly. |
+| R10 | Job execution tracking | README description; JobLogger | Submission history exists; no scheduler status query found. Recover original intended tracking scope before implementing qstat/status, cancellation, or accounting. Any new live access is held. |
+| R11 | Python installation and entry point | README, build_app, entry_point | Document simple POSIX Python launch/installation alongside legacy gf; preserve backwards compatibility; decide Python version from host evidence. No real installation during development. |
+
+## Source observations and conflict register
+
+| ID | Observed behavior | Interpretation / action |
+|---|---|---|
+| C01 | Python process_jobs calls prepare_environment and correct before checking dry_run or confirmation. build_app initializes real support files even for help. | Separate plan from apply; characterize then eliminate unexpected writes. Do not rely on --dry-run as safe on the baseline. |
+| C02 | Both Python and Bash pass extensionless in=; the default batch script invokes g09 with the raw variable. Python Path.stem also removes parent components. | Verify the actual input, scheduler argument, batch-side file path and copy-back convention together. No assumption about Gaussian filename fallback. |
+| C03 | Python matches directives by startswith; appends maxdisk as a standalone line when absent. Bash replaces existing maxdisk=...B text and inserts missing mem/nprocshared, but not missing chk. | A route/directive-aware corrector must preserve scientific payload and characterize policy for absent chk, maxdisk, duplicate keys and Link1. Refuse unsupported structures clearly rather than guess. |
+| C04 | Shared ~/bin/.rng is edited in place; if queue or module lines are absent the insertion logic can append or insert by fixed offset. Gaussian version None retains prior template value. | Prove deterministic per-job render from a captured template, retain site-specific settings, avoid persistent cross-invocation resource bleed. |
+| C05 | Bash tests [[ $FRC=1 ]] (one nonempty word), so priority branch is not a valid specification of intent. Python honors explicit force_priority. | Preserve intended flag-controlled priority, not the Bash defect; verify with stub. |
+| C06 | Bash getopts stops at positional arguments while README demonstrates options after filename; Bash extension fallback resets all remaining args. Python accepts interspersed flags but ignores remainder of grouped boolean short flags. | Preserve the Python improvement; test short clusters and multiple files. Distinguish Bash quirks from desired CLI. |
+| C07 | Bash help says eight cores but actual default is 12; default preset is 48000MB while default settings are 47988MB. README says logs in ~/ but source uses ~/bin. Bash numeric preset indexing and GB memory assignment disagree with displayed preset semantics. | Treat source defaults and existing files as baseline; correct docs and distinguish default from preset. Do not renumber user presets silently. |
+| C08 | Python qsub success currently means exit code 0; output may be empty or stderr. process_jobs continues on failure and entry point does not propagate aggregate failure status. Two separate append calls can diverge. | Define accepted/failed/uncertain states, exact history behavior and exit status; no blind retry on unknown acceptance. |
+| C09 | Existing module provides an ABC scheduler seam, immutable settings and focused services in a single file. | Reuse these. No framework, database, GUI, Slurm adapter or generic orchestration platform until required. |
+
+## Intended architecture and seams (proposal, refine from tests)
+
+```text
+CLI/options + presets -> validated settings + resolved files
+                                   |
+                            pure JobPlan
+             (input transformation, PBS content, argv, preview)
+                                   |
+                   dry-run / review / explicit apply
+                                   |
+          isolated staging + scheduler adapter -> submission receipt
+                                   |
+                        compatibility history/logging
+                                   |
+                  optional later status query adapter
+```
+
+Separate read-only discovery/rendering from side effects. Retain the current dataclasses, CLI flags and service boundaries initially. Prefer immutable job plans and explicit dependency injection for paths, clock and scheduler. A scheduler submission needs a validated actual filename and deterministic workdir; script lifetime and cleanup must account for site PBS behavior. Keep custom local template/presets/history unchanged unless a user-authorized operation edits them. If atomic input replacement or per-job scripts change file permissions, symlink handling, encoding or site conventions, test and document it before promotion.
+
+## Ordered work and parallel lanes
+
+| Increment | Priority / dependencies | Implementation and evidence |
+|---|---|---|
+| I00 Handoff | Now | Read baseline, run characterization tests (including safe Bash stub), run target probes and record actual output; recover source authority and host constraints. Resolve any incorrect test assumptions before editing production. |
+| I01 Safety boundary | Highest; I00 | Make CLI help and dry-run read-only. Validate all inputs before side effects, render preview and check refusal before applying; use temporary fixtures; prove no scheduler or file writes in non-apply flows. |
+| I02 Gaussian correction | After I00; can develop pure functions independently of I03 | Characterize Link 0 and route syntax, exact key matching, memory/cores/checkpoint, maxdisk, line endings, missing/duplicate/Link1 inputs, no-correction. Use synthetic representative files; retain exact input outside intended changes. |
+| I03 PBS/job plan | After I00; independent pure render tests vs I02 | Resolve actual input path/stem protocol, resource directives, queue PUBLIC, Gaussian version, site template and per-job script isolation. Fake PBS execution and fixture-based copy-back tests. Integrate with I01. |
+| I04 CLI & settings | After I00; independent parser lane | Defaults, ordered flags/presets, grouped flags, validation, editor/read-only help/log operations; align documentation. Keep stable flags. |
+| I05 Scheduler/receipts | After I01/I03; logger unit tests independent | Explicit submit outcome, exit code, no duplicate submission on uncertain outcome, log consistency, multi-job policy, command capture. Keep legacy logs readable. |
+| I06 Integration/installation | I01-I05 | End-to-end fake scheduler through CLI and batch staging. Test clean temporary HOME, existing user templates and presets, path quoting, failure paths. Document supported Python and installation/rollback. |
+| I07 HPC qualification | Held; requires user-provided site and authorization | Check actual PBS dialect/modules, environment, Gaussian executable/input convention, account policies and minimal authorized job. No real submission until explicit authorization. |
+| I08 Tracking expansion | Later; recover intent | Determine whether status tracking, qstat/history reconciliation or additional schedulers are actually required. No speculative features. |
+
+Parallel work should use separate worktrees or branches and disjoint ownership: input transform, PBS render, CLI and logging. Coordinate through a small JobPlan/interface contract before integrating. Do not spend tokens on repeated whole-repo audits. Re-run impacted tests plus the regression suite at each integration. If parallel workers unavailable, execute those lanes sequentially and label the limitation.
+
+## Validation and convergence
+
+Baseline suite: `python -m unittest discover -s tests -v`. Target probes: `python -m unittest discover -s tests -p 'target_contract.py' -v`. Run on Python 3 and record exact version. Bash differential tests run only in isolated POSIX temp directories with fake qsub. Record skipped tests as such, not pass. Use candidate tests before changing production; preserve failed evidence. Add controls that distinguish old behavior from new behavior and failure from success. Require explicit tests for each supported R01-R09/R11 claim; R10 scope unresolved. No test-count percentage alone demonstrates compatibility.
+
+At each iteration: recover source/authority; choose the limiting requirement; compare NO_CHANGE vs minimal repair; implement; test; challenge against original intent; record failure origin and learning; commit and exact-readback; rank remaining work. Apply the source-defined method when available; use ordinary engineering reasoning and explicitly mark substitution otherwise. Do not claim independent reviewers or native method certification without evidence. Apply the attached v0.3 gates G00-G17 proportionately; do not manufacture ten clean rounds. Close only the declared increment, never the entire migration by passing offline tests.
+
+Required before offline migration readiness: no unexpected non-apply writes, preserved scientific inputs, correct batch filename/resources and fake scheduler/receipt behavior, legacy CLI/preset/log compatibility, failure reporting, verified replay and documentation. Live acceptance is separate and held. Optional later: other schedulers, GUI, packaging improvements beyond the simple install, status tracking beyond recovered scope.
+
+## Persistence
+Keep the source on the owner branch, tests and fixtures in the repo, and append scoped evidence to docs/receipts/. Include commit/path, exact source and method authority, changed requirements, test commands/environment and actual results, failed experiments, blocker, next action. Verify exact remote readback. No private source or live data in the public repo.
