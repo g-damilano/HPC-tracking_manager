@@ -370,6 +370,58 @@ def _integer_attribute(value) -> Optional[int]:
     return None
 
 
+def _scheduler_fields(job_id: str, record: dict, issues: list) -> dict:
+    """Project only relevant PBS attributes; retain units and distinguish request/use."""
+    result = {}
+
+    def valid_text(value):
+        return isinstance(value, str) and 0 < len(value) <= 128 and bool(value.strip()) and value.isprintable()
+
+    def read(source, key, label, convert):
+        if key not in source:
+            return None
+        value = convert(source[key])
+        if value is None:
+            issues.append(f"Job {job_id}: invalid {label}")
+        return value
+
+    queue = read(record, "queue", "queue", lambda v: v if valid_text(v) else None)
+    if queue is not None:
+        result["queue"] = queue
+    for source_key, target in (("Resource_List", "requested"), ("resources_used", "used")):
+        if source_key not in record:
+            continue
+        source = record[source_key]
+        if not isinstance(source, dict):
+            issues.append(f"Job {job_id}: invalid {source_key} object")
+            continue
+        fields = {}
+        def cpu(value):
+            n = _integer_attribute(value)
+            return n if n is not None and n >= (1 if target == "requested" else 0) else None
+        def memory(value):
+            return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}[kmgtep]?[bw]", value, re.I | re.ASCII) else None
+        def duration(value):
+            return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}:[0-5][0-9]:[0-5][0-9]", value, re.ASCII) else None
+        converters = {"ncpus": cpu, "mem": memory, "walltime": duration}
+        if target == "used":
+            converters["cput"] = duration
+        for key, convert in converters.items():
+            value = read(source, key, f"{source_key}.{key}", convert)
+            if value is not None:
+                fields[key] = value
+        if fields:
+            result[target] = fields
+    times = {}
+    for key in ("qtime", "stime"):
+        value = read(record, key, key, lambda v: v if valid_text(v) or type(v) is int and v >= 0 else None)
+        if value is not None:
+            times[key] = value
+    if times:
+        result["times"] = times
+    return result
+
+
 def _snapshot_job(job_id: str, record, issues: list) -> dict:
     """Keep PBS terminal execution evidence separate from scientific success."""
     row = dict(execution_state="unknown", pbs_state=None, exit_status=None,
@@ -400,6 +452,10 @@ def _snapshot_job(job_id: str, record, issues: list) -> dict:
     else:
         issues.append(f"Job {job_id}: unsupported or missing PBS job_state")
         row["reason"] = "unsupported_job_state"
+    if row["execution_state"] != "unknown":
+        fields = _scheduler_fields(job_id, record, issues)
+        if fields:
+            row["scheduler_fields"] = fields
     return row
 
 

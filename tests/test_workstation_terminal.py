@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import select
+import re
 import struct
 import subprocess
 import tempfile
@@ -49,8 +50,9 @@ class TerminalTests(unittest.TestCase):
                     pending=b''
                     def expect(text):
                         nonlocal pending
-                        needle=text.encode(); deadline=time.monotonic()+7
-                        while needle not in pending:
+                        pattern = re.compile(re.escape(text.encode())) if isinstance(text,str) else text
+                        deadline=time.monotonic()+7
+                        while not pattern.search(pending):
                             timeout=max(0,deadline-time.monotonic())
                             if timeout==0 or not select.select([master],[],[],timeout)[0]:
                                 self.fail(f'Terminal did not display {text!r}; tail {pending[-400:]!r}')
@@ -60,11 +62,17 @@ class TerminalTests(unittest.TestCase):
                                 chunk=b''
                             if not chunk: self.fail(f'Terminal exited before {text!r}')
                             pending+=chunk
-                        pending=pending[pending.index(needle)+len(needle):]
+                        pending=pending[pattern.search(pending).end():]
                     def send(key):
                         os.write(master,key)
                     try:
                         expect('GF / HPC WORKSTATION'); expect('OBSERVED: RUN 2'); expect('Selected:')
+                        # Idle age updates are display-only. The observed job counts remain unchanged.
+                        age_column = len('Snapshot not live | age ') + 1
+                        expect(re.compile(rb'\x1b\[3;' + str(age_column).encode() + rb'H[1-9]'))
+                        send(b'F'); expect('ctive]'); expect('solvent_02.com')
+                        send(b'\r'); expect('DETAIL / LAST RESULT'); expect('Requested:'); expect('Used:')
+                        send(b'\x1b'); expect('JOBS [Active]')
                         send(b'2'); expect('NEW SUBMISSION')
                         send(b'\r'); expect('SELECT INPUTS'); expect('new_freq.com')
                         send(b'\x1bOB'); time.sleep(.1); send(b' '); time.sleep(.1)

@@ -15,6 +15,7 @@ import re
 import shlex
 import sys
 import tempfile
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,36 @@ TABS = ('Jobs', 'New job', 'Presets', 'History', 'Recovery')
 FIELDS = ('Files', 'Preset', 'Queue', 'Cores', 'Memory', 'Walltime',
           'Gaussian version', 'Max disk', 'Auto-correct', 'Priority', 'Review')
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
+JOB_VIEWS = ('All', 'Active', 'Finished', 'Unresolved', 'Review')
+ACTIVE_STATES = frozenset(('running', 'array_running', 'queued', 'held', 'waiting', 'suspended', 'exiting', 'transit'))
+FINISHED_STATES = frozenset(('finished_zero_exit', 'finished_nonzero_exit', 'finished_unknown', 'finished_or_deleted'))
+
+
+def job_group(row):
+    state = row.get('execution_state', 'unknown')
+    return 'Active' if state in ACTIVE_STATES else 'Finished' if state in FINISHED_STATES else 'Unresolved'
+
+
+def age_label(seconds):
+    seconds = abs(int(seconds))
+    for unit, scale in (('d', 86400), ('h', 3600), ('m', 60)):
+        if seconds >= scale:
+            return f'{seconds // scale}{unit}'
+    return f'{seconds}s'
+
+
+def snapshot_label(observed):
+    delta = datetime.now(timezone.utc).timestamp() - observed['timestamp']
+    age = ('clock ahead ' if delta < 0 else 'age ') + age_label(delta)
+    instant = datetime.fromtimestamp(observed['timestamp'], timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
+    return f'Snapshot not live | {age} | {instant} | {observed["pbs_server"]}'
+
+
+def resource_summary(row):
+    fields = row.get('scheduler_fields', {})
+    requested, used = fields.get('requested', {}), fields.get('used', {})
+    return (f'Queue {fields.get("queue", "-")} | CPU req {requested.get("ncpus", "-")} | '
+            f'Mem req {requested.get("mem", "-")} | Wall used {used.get("walltime", "-")}')
 
 
 def clean(value):
@@ -61,35 +92,51 @@ class Workstation:
         self.files, self.batch, self.detail, self.last_result = [], None, [], []
         self.rows, self.issues, self.observed = [], [], None
         self.history_full = False
+        self.job_view = 'All'
+        self._saved_views = {}
+        self._detail_attempt, self._detail_origin = None, 'Jobs'
         self.refresh()
 
     def refresh(self):
-        """A failed snapshot refresh must not display old statuses as current."""
+        """Reload evidence without changing the selected attempt or inventing live state."""
         selected = self.selected_job()
         selected_id = selected.get('attempt_id') if selected else None
         self.observed = None
+        failure = None
         try:
-            report = self.manager.journal.inspect()
+            if self.snapshot:
+                try:
+                    report = inspect_execution_snapshot(self.manager.journal, self.snapshot)
+                    self.observed = report['snapshot']
+                except (ValueError, OSError) as exc:
+                    failure = f'Snapshot unavailable: {exc}'
+                    report = self.manager.journal.inspect()
+                    report['issues'].append(failure)
+            else:
+                report = self.manager.journal.inspect()
         except (ValueError, OSError) as exc:
-            self.rows, self.issues = [], [f'Local evidence unavailable: {exc}']
-            return
-        if self.snapshot:
-            try:
-                report = inspect_execution_snapshot(self.manager.journal, self.snapshot)
-                self.observed = report['snapshot']
-            except (ValueError, OSError) as exc:
-                report['issues'].append(f'Snapshot unavailable: {exc}')
+            failure = f'Local evidence unavailable: {exc}'
+            report = {'attempts': [], 'issues': [failure]}
         self.rows, self.issues = report['attempts'], report['issues']
         if self.page in ('Jobs', 'Recovery'):
-            visible = self.visible_jobs()
-            self.cursor = next((i for i, r in enumerate(visible) if r['attempt_id'] == selected_id),
-                               min(self.cursor, max(0, len(visible)-1)))
+            self._select_attempt(selected_id, self.cursor)
+        elif self.page == 'Details' and self._detail_attempt:
+            row = next((r for r in self.rows if r['attempt_id'] == self._detail_attempt), None)
+            self.detail = self._detail_lines(row) if row else ['Selected attempt unavailable after refresh.']
+            self.scroll = 0
+        if failure:
+            return failure
+        return 'Imported snapshot reloaded; no live query.' if self.observed else 'Local evidence refreshed; no scheduler query.'
 
     def visible_jobs(self):
-        rows = self.rows if self.page != 'Recovery' else [r for r in self.rows if r['needs_review']]
+        rows = self.rows
+        if self.page == 'Recovery' or self.job_view == 'Review':
+            rows = [r for r in rows if r['needs_review']]
+        elif self.job_view != 'All':
+            rows = [r for r in rows if job_group(r) == self.job_view]
         q = self.query.casefold()
         return [r for r in rows if q in ' '.join(str(r.get(k, '')) for k in
-                ('input_path', 'job_id', 'attempt_id', 'submission_state', 'execution_state')).casefold()]
+                ('input_path', 'job_id', 'attempt_id', 'submission_state', 'execution_state', 'scheduler_fields')).casefold()]
 
     def selected_job(self):
         if self.page not in ('Jobs', 'Recovery'):
@@ -97,9 +144,22 @@ class Workstation:
         rows = self.visible_jobs()
         return rows[self.cursor] if 0 <= self.cursor < len(rows) else None
 
+    def _select_attempt(self, attempt_id, fallback=0):
+        visible = self.visible_jobs()
+        self.cursor = next((i for i, r in enumerate(visible) if r['attempt_id'] == attempt_id),
+                           min(max(0, fallback), max(0, len(visible)-1)))
+
     def go(self, page):
+        if self.page in ('Jobs', 'Recovery'):
+            row = self.selected_job()
+            self._saved_views[self.page] = (self.query, row['attempt_id'] if row else None, self.cursor)
         self.page, self.cursor, self.scroll = page, 0, 0
         self.query = ''
+        if page in self._saved_views:
+            self.query, attempt_id, index = self._saved_views[page]
+            self._select_attempt(attempt_id, index)
+        if page != 'Details':
+            self._detail_attempt = None
         if page != 'Review':
             self.batch = None
 
@@ -202,8 +262,11 @@ class Workstation:
             code = 2
             output.write(f'\nStopped: {exc}. Inspect receipts before retrying.\n')
         self.files = []  # never retain a one-key resubmission of a possibly accepted batch
+        self.job_view = 'All'
+        self._saved_views.pop('Jobs', None)
         self.go('Jobs')
         self.refresh()
+        self.cursor = 0
         self.last_result = output.getvalue().splitlines()
         self.detail = self.last_result
         self.notice = {0:'Submission bookkeeping completed. Execution is not confirmed.',
@@ -222,30 +285,59 @@ class Workstation:
             return [f'History unavailable: {exc}']
         return [line for line in reversed(lines) if self.query.casefold() in line.casefold()]
 
-    def open_detail(self):
-        row = self.selected_job()
-        if not row:
-            return
+    def _detail_lines(self, row):
+        fields = row.get('scheduler_fields', {})
+        lines = [f'Calculation: {row["input_path"]}', f'Job ID: {row.get("job_id") or "not confirmed"}',
+                 f'Submission: {row["submission_state"]} | History: {row["history"]}',
+                 f'Execution: {execution_label(row)} | Review required: {"yes" if row["needs_review"] else "no"}',
+                 f'Evidence: {row.get("reason") or row.get("correlation") or "local receipt"}',
+                 (f'Imported snapshot: {self.observed["observed_utc"]} | {self.observed["pbs_server"]}'
+                  if self.observed else 'No imported execution observation.'),
+                 'Scheduler fields (as reported; not scientific progress):',
+                 f'Queue: {fields.get("queue", "unavailable")}']
+        for title, key in (('Requested', 'requested'), ('Used', 'used'), ('Times (as reported)', 'times')):
+            values = fields.get(key, {})
+            lines.append(f'{title}: ' + (', '.join(f'{k}={v}' for k,v in values.items()) or 'unavailable'))
+        if row.get('exit_status') is not None:
+            lines.append(f'Exit status: {row["exit_status"]} (not proof of scientific success)')
         try:
             evidence = self.manager.journal.inspect(attempt_id=row['attempt_id'])
-            self.detail = json.dumps({'observation':row, 'local_evidence':evidence}, indent=2).splitlines()
-            self.go('Details')
+            lines += ['', 'Local evidence / exact observation:', *json.dumps({'observation':row, 'local_evidence':evidence}, indent=2).splitlines()]
         except (OSError, ValueError) as exc:
-            self.notice = str(exc)
+            lines += ['', f'Local detail unavailable: {exc}']
+        return lines
+
+    def open_detail(self):
+        row = self.selected_job()
+        if row:
+            self._detail_origin = self.page
+            self.detail = self._detail_lines(row)
+            self.go('Details')
+            self._detail_attempt = row['attempt_id']
 
     def body(self, width):
         """Return a title, selectable or scrollable lines, and fixed context."""
         if self.page in ('Jobs', 'Recovery'):
-            name_width = max(10, width - 49)
-            title = f'{"INPUT":<{name_width}} {"JOB ID":<17} {"EXECUTION / SUBMISSION":<25}'
+            wide = width >= 106
+            columns = [('JOB ID',17), ('STATE',22)]
+            if wide:
+                columns += [('QUEUE',10), ('CPU REQ',7), ('WALL USED',15)]
+            name_width = max(10, width - sum(n+1 for _,n in columns) - 2)
+            columns.insert(0, ('INPUT',name_width))
+            title = ' '.join(f'{label:<{n}}' for label,n in columns)
             rows = self.visible_jobs()
-            lines = [f'{clip(Path(r["input_path"]).name,name_width):<{name_width}} '
-                     f'{clip(r.get("job_id") or "-",17):<17} {clip(execution_label(r),25):<25}' +
-                     (' !' if r['needs_review'] else '') for r in rows]
+            lines = []
+            for r in rows:
+                values = [Path(r['input_path']).name, r.get('job_id') or '-', execution_label(r)]
+                if wide:
+                    fields = r.get('scheduler_fields', {})
+                    values += [fields.get('queue','-'), fields.get('requested',{}).get('ncpus','-'), fields.get('used',{}).get('walltime','-')]
+                lines.append(' '.join(f'{clip(value,n):<{n}}' for value,(_,n) in zip(values,columns)) + (' !' if r['needs_review'] else ''))
             row = self.selected_job()
             context = [f'Selected: {row["input_path"]}',
                        f'Submission: {row["submission_state"]} | History: {row["history"]} | '
-                       f'Evidence: {row.get("reason") or row.get("correlation") or "local receipt"}'] if row else ['No matching local attempts.']
+                       f'Evidence: {row.get("reason") or row.get("correlation") or "local receipt"}',
+                       resource_summary(row)] if row else ['No matching local attempts.']
             return title, lines, context
         if self.page == 'New job':
             s = self.settings
@@ -270,20 +362,30 @@ class Workstation:
             return 'LEGACY HISTORY | ' + ('.wulog' if self.history_full else '.wlog'), self.history(), ['H switch history file | / filter | Historical records are not execution status.']
         if self.page == 'Issues':
             return 'EVIDENCE ISSUES', self.issues, ['Esc return to Jobs; no guards are released here.']
-        return 'DETAIL / LAST RESULT', self.detail, ['Esc return to Jobs']
+        return 'DETAIL / LAST RESULT', self.detail, [f'Esc return to {self._detail_origin}']
 
     def handle(self, key, ask):
         """Handle one action; ask(prompt, initial) returns text or None on cancel."""
+        if isinstance(key, str) and len(key) == 1 and key.isascii() and key.isalpha():
+            key = key.lower()
         if key in ('1','2','3','4','5'):
             self.go(TABS[int(key)-1]); return True
         if key in ('q','Q'):
             return False
         if key == 'esc':
-            self.go('New job' if self.page in ('Review','Files') else 'Jobs'); return True
+            self.go('New job' if self.page in ('Review','Files') else self._detail_origin if self.page == 'Details' else 'Jobs'); return True
         if key == 'n': self.go('New job'); return True
-        if key == 'r': self.refresh(); self.notice = 'Local evidence refreshed; no scheduler query.'; return True
+        if key == 'r': self.notice = self.refresh(); return True
         if key == 'i': self.go('Issues'); return True
-        if key == 'l': self.detail = self.last_result or ['No submission result in this session.']; self.go('Details'); return True
+        if key == 'l':
+            self._detail_origin = self.page if self.page in ('Jobs','Recovery') else 'Jobs'
+            self._detail_attempt = None
+            self.detail = self.last_result or ['No submission result in this session.']; self.go('Details'); return True
+        if key == 'f' and self.page == 'Jobs':
+            selected = self.selected_job()
+            self.job_view = JOB_VIEWS[(JOB_VIEWS.index(self.job_view)+1) % len(JOB_VIEWS)]
+            self._select_attempt(selected['attempt_id'] if selected else None)
+            return True
         try:
             if key == 'o':
                 value = ask('Import PBS JSON file (blank clears source)', str(self.snapshot or ''))
@@ -292,7 +394,7 @@ class Workstation:
                     if self.demo and path is not None and path.resolve() != self.demo_root.parent / 'snapshot.json':
                         raise ValueError('Simulation uses its disposable snapshot only')
                     self.snapshot = path
-                    self.refresh(); self.notice = 'Snapshot source updated; no live query.'
+                    self.notice = self.refresh()
             elif key == '/' and self.page in ('Jobs','Recovery','History'):
                 value = ask('Filter', self.query)
                 if value is not None: self.query, self.cursor, self.scroll = value, 0, 0
@@ -339,7 +441,7 @@ class Workstation:
                 if self.cursor < len(options): self.apply_preset(options[self.cursor][0])
             elif self.page in ('Jobs','Recovery') and key == 'enter': self.open_detail()
             elif self.page == 'History' and key == 'h': self.history_full = not self.history_full; self.scroll = 0
-            elif self.page == 'Review' and key == 'S': self.submit(ask('Type SUBMIT to apply this exact batch and queue it', ''))
+            elif self.page == 'Review' and key == 's': self.submit(ask('Type SUBMIT to apply this exact batch and queue it', ''))
         except (ValueError, OSError) as exc:
             self.notice = str(exc)
         return True
@@ -358,18 +460,32 @@ def render_lines(model, height, width):
         return [('Resize terminal to at least 60 columns x 18 rows; Q exits.', 'bold')]
     model.view_width, model.view_height = width, height
     running, queued, finished, review, unknown = model.counts()
-    source = (f'Snapshot {model.observed["pbs_server"]} @ {model.observed["observed_utc"]} (not live)'
-              if model.observed else 'Local receipts only | execution not observed')
+    source = (snapshot_label(model.observed) if model.observed else
+              'Snapshot unavailable | local receipts only' if model.snapshot else 'Local receipts only | execution not observed')
     title, lines, context = model.body(width-1)
     issue_label = f'{len(model.issues)} evidence issue(s) | I inspect' if model.issues else 'No reported evidence issues'
     prefix = [('GF / HPC WORKSTATION' + ('  [SIMULATION]' if model.demo else '  [LOCAL / IMPORTED]'), 'bold'),
-              (f'OBSERVED: RUN {running}  QUEUED {queued}  FINISHED {finished} | REVIEW {review}  UNKNOWN {unknown}', 'bold'),
+              (f'OBSERVED: RUN {running}  QUEUED {queued}  FINISHED {finished} | REVIEW {review}  UNKNOWN {unknown}' if width >= 80 else
+               f'OBSERVED: RUN {running} QUEUED {queued} FINISHED {finished} | REV {review} UNK {unknown}', 'bold'),
               (source, 'normal'), (issue_label, 'warning' if model.issues else 'normal'),
               (' | '.join(f'{i+1} {tab}' + (' *' if model.page==tab else '') for i,tab in enumerate(TABS)), 'bold'),
               (title, 'bold')]
-    tail = [(c,'normal') for c in context[:2]] + [(model.notice,'warning'),
-            ('N new | R refresh | O import | / filter | I issues | L result | Q quit', 'bold'),
-            ('Up/Down navigate | Enter select | Esc back | V review draft | S submit review', 'normal')]
+    if model.page in ('Jobs', 'Recovery'):
+        group = model.job_view if model.page == 'Jobs' else 'Review'
+        prefix.insert(-1, (f'{model.page.upper()} [{group}] {len(model.visible_jobs())}/{len(model.rows)}' +
+                          (' | F view | / search' if model.page == 'Jobs' else ' | / search'), 'bold'))
+    actions = {
+        'Jobs': 'F view | / search | Enter details | Arrows/Pg | Esc',
+        'Recovery': '/ search | Enter details | Arrows/Pg | Esc',
+        'New job': 'V review | Enter edit | Arrows/Pg move | Esc back',
+        'Review': 'S submit | Arrows/Pg scroll | Esc back',
+        'Files': 'Enter/Space toggle | A add | D dir | C clear | Esc',
+        'Presets': 'Enter apply | Arrows/Pg move | Esc back',
+        'History': 'H history | / search | Arrows/Pg scroll | Esc back',
+    }
+    tail = [(c,'normal') for c in context[:3]] + [(model.notice,'warning'),
+            ('N new | R reload | O import | I issues | L result | Q quit', 'bold'),
+            (actions.get(model.page, 'Arrows/Pg scroll | Esc back'), 'normal')]
     count = max(1,height-len(prefix)-len(tail)-1)
     selectable = model.page in ('Jobs','Recovery','New job','Files','Presets')
     if not selectable:
@@ -402,6 +518,7 @@ def run_terminal(model):
                 except curses.error: pass
             screen.refresh()
         def ask(prompt, initial):
+            screen.timeout(-1)  # prompts remain blocking and preserve the typed value
             value = initial
             while True:
                 draw(); h,w = screen.getmaxyx()
@@ -421,7 +538,23 @@ def run_terminal(model):
                 elif key == '\x15': value=''
                 elif isinstance(key,str) and key.isprintable(): value+=key
         while True:
-            draw(); key=screen.get_wch(); h,w=screen.getmaxyx()
+            draw()
+            label = snapshot_label(model.observed) if model.observed else None
+            screen.timeout(1000 if model.observed else -1)
+            while True:
+                started = time.monotonic()
+                try:
+                    key = screen.get_wch()
+                    break
+                except curses.error:
+                    # Do not spin on a closed/broken terminal returning immediate ERR.
+                    if not model.observed or time.monotonic() - started < 0.1:
+                        raise
+                    updated = snapshot_label(model.observed)
+                    if updated != label:
+                        draw()
+                        label = updated
+            h,w=screen.getmaxyx()
             if (h<18 or w<60) and key not in ('q','Q'): continue
             if not model.handle(keys.get(key,key),ask): return 0
     try:
@@ -455,7 +588,13 @@ def launch(engine, *, demo=False, snapshot=None):
             result=SubmissionResult(True,job_id) if state else SubmissionResult(False,'simulated lost reply',UNCERTAIN)
             manager.journal.submit_once(path=path,proposed=path.read_bytes(),script='demo',command=['fake-qsub'],apply=lambda:None,
                                         submit=lambda _:result,log=lambda j:logger.append(logger.log_line(j,path.stem,work)))
-            if state: jobs[job_id]={'job_state':state,'Exit_status':0}
+            if state:
+                jobs[job_id]={'job_state':state, 'queue':'demoq',
+                              'Resource_List':{'ncpus':8, 'mem':'16gb', 'walltime':'72:00:00'}}
+                if state in ('R','F'):
+                    jobs[job_id]['resources_used']={'ncpus':8,'mem':'2gb','walltime':'01:30:00'}
+                if state == 'F':
+                    jobs[job_id]['Exit_status']=0
         for filename in ('new_opt.com','new_freq.com'): (work/filename).write_text(sample)
         snapshot=root/'snapshot.json'; snapshot.write_text(json.dumps({'timestamp':int(datetime.now(timezone.utc).timestamp()),
                             'pbs_version':'demo','pbs_server':'demo','Jobs':jobs}))
