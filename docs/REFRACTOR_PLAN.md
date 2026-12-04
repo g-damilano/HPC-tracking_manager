@@ -120,3 +120,6 @@ See [HPC-WS-W02-R01](receipts/2026-12-04-workstation-w02-r01.md). The product ob
 
 ## W03-R01 interactive management checkpoint
 See [HPC-WS-W03-R01](receipts/2026-12-04-workstation-w03-r01.md). In-session confirmed preset create/edit/delete/apply, preserved legacy format, stale-library checks, filtered batch input selection and cross-directory selected-only view are implemented. Complete exact-candidate replay 152/152, including real packaged terminal replay. W03 actionable recovery/detail and task-level usability remain open; the limiting operational requirement is authorized native read-only status/accounting and N1–N5. No live operation authorized. Preserve prior engine and guard constraints.
+
+## W03-R02 recovery workflow checkpoint
+See [HPC-WS-W03-R02](receipts/2026-12-04-workstation-w03-r02.md). Preserve W03-R01 management. Read-only review reason, actionable detail and exact-ID legacy-log candidate comparison implemented, with stale-evidence refusal and persistent recovery warning. Complete candidate replay 165/165, including extended actual packaged terminal session. Native live status, accounting/identity, actual guard/history reconciliation and human task acceptance remain open. Next prioritize authorized native evidence or a fake-transport opt-in adapter, then W04; no live operation authorized.

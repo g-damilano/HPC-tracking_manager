@@ -81,6 +81,8 @@ class TerminalTests(unittest.TestCase):
                         send(b'S'); expect('Type SUBMIT'); send(b'SUBMIT\r')
                         expect('bookkeeping completed')
                         send(b'5'); expect('scan_03.com')
+                        send(b'\r'); expect('RECOVERY: Acceptance unknown'); expect('Do not retry')
+                        send(b'\x1b'); expect('RECOVERY [Review]')
                         # Manage the preset library and multiple files without leaving the session.
                         send(b'3'); expect('PRESETS | Enter')
                         send(b'a'); expect('Edit fields; W reviews')

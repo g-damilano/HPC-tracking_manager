@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import tempfile
 import time
@@ -76,6 +77,112 @@ def execution_label(row):
     if row.get('submission_state') == 'accepted':
         return 'not observed'
     return row.get('submission_state', 'unknown')
+
+
+HISTORY_SCAN_LIMIT = 16 * 1024 * 1024
+HISTORY_DISPLAY_LIMIT = 4
+
+
+def recovery_reason(row):
+    """Local review reason, not an inferred scheduler state."""
+    state, history = row.get('submission_state'), row.get('history')
+    if state == 'pending':
+        return 'Active or interrupted'
+    if state == 'uncertain':
+        return 'Acceptance unknown'
+    if state == 'unknown':
+        return 'Conflicting evidence'
+    if state == 'accepted' and history in ('pending', 'incomplete'):
+        return 'History incomplete'
+    if row.get('guard'):
+        return 'Guard remains'
+    return 'Evidence needs review'
+
+
+def legacy_history_evidence(path, job_id):
+    """Bounded read of exact-ID candidates, not unique attempt identification.
+
+    Legacy timestamps have no year and IDs can be reused. A candidate is not
+    authority to repair a log, release a guard or infer a scheduler outcome.
+    """
+    try:
+        flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, 'rb') as handle:
+            before = os.fstat(handle.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError('not a regular file')
+            raw = handle.read(HISTORY_SCAN_LIMIT + 1)
+            if len(raw) > HISTORY_SCAN_LIMIT:
+                raise ValueError('history exceeds size limit; inspect separately')
+            after = os.fstat(handle.fileno())
+        current = path.stat()
+        def identity(info):
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if identity(before) != identity(after) or identity(after) != identity(current):
+            raise ValueError('history changed during read; reload')
+        count, malformed, matches = 0, 0, []
+        for line in raw.decode('utf-8').splitlines():
+            if not line.strip():
+                continue
+            fields = line.split(' | ')
+            if len(fields) != 4 or not re.fullmatch(r'[0-9]{2}/[0-9]{2} - [0-9]{2}:[0-9]{2}', fields[0]):
+                malformed += 1
+                continue
+            if fields[1] == job_id:
+                count += 1
+                if len(matches) < HISTORY_DISPLAY_LIMIT:
+                    matches.append(line)
+        return dict(count=count, malformed=malformed, matches=matches, error=None)
+    except (OSError, ValueError, UnicodeError) as exc:
+        return dict(count=None, malformed=None, matches=[], error=str(exc))
+
+
+def recovery_guidance(row, paths, *, duplicate_id=False):
+    """Give next actions without mutating either history or attempt custody."""
+    state, job_id = row['submission_state'], row.get('job_id')
+    lines = [f'RECOVERY: {recovery_reason(row)}']
+    if state == 'accepted':
+        lines.append(f'Job {job_id} was accepted; do not submit again.')
+        lines.append('Ask the operator to verify this job in site accounting and reconcile history.')
+    elif state == 'pending':
+        lines.append('The attempt may still be active; interruption is not established.')
+        lines.append('Do not retry. Confirm the original process and scheduler accounting with the operator.')
+    elif state == 'rejected':
+        lines.append('Local evidence reports nonacceptance; a remaining guard still needs review.')
+        lines.append('Do not retry until the operator has checked the guard and original attempt.')
+    else:
+        lines.append('Do not retry. Ask the operator to establish acceptance from site accounting.')
+    lines.append('Keep the guard and receipts intact; this view cannot reconcile or release them.')
+    if state != 'accepted' or not job_id:
+        lines.append('No confirmed job ID; history correlation unavailable.')
+    elif duplicate_id:
+        lines.append('Multiple local receipts share this job ID; history identity is ambiguous.')
+    else:
+        lines += ['', 'LEGACY HISTORY CHECK (exact job ID only; not proof of identity)']
+        results = []
+        for label, path in (('.wlog', paths.log_file), ('.wulog', paths.full_log_file)):
+            result = legacy_history_evidence(path, job_id)
+            results.append(result)
+            if result['error'] is not None:
+                lines.append(f'{label}: unavailable ({result["error"]})')
+                continue
+            count = result['count']
+            lines.append(f'{label}: {count} exact-ID candidate' + ('s' if count != 1 else '') +
+                         f'; {result["malformed"]} malformed row(s)')
+            lines.extend('  ' + match for match in result['matches'])
+            if count > len(result['matches']):
+                lines.append(f'  {count-len(result["matches"])} additional candidate(s) not displayed')
+        a, b = results
+        if any(r['count'] is not None and r['count'] > 1 for r in results):
+            lines.append('Multiple candidates: inspect job identity before any repair.')
+        elif a['count'] == b['count'] == 1 and a['matches'] == b['matches']:
+            lines.append('Same candidate row in both logs; not proof of identity or guard clearance.')
+        else:
+            lines.append('History is missing, divergent or unavailable; do not infer rejection.')
+    lines += [f'Guard: {row.get("guard") or "not observed"}',
+              f'Receipt: {row.get("receipt") or "not observed"}', '']
+    return lines
 
 
 class Workstation:
@@ -391,6 +498,18 @@ class Workstation:
         return [line for line in reversed(lines) if self.query.casefold() in line.casefold()]
 
     def _detail_lines(self, row):
+        try:
+            evidence = self.manager.journal.inspect(attempt_id=row['attempt_id'])
+        except (OSError, ValueError) as exc:
+            return [f'Calculation: {row["input_path"]}', f'Local detail unavailable: {exc}',
+                    'R reload; do not retry or clear a guard from stale evidence.']
+        current = evidence['attempts']
+        keys = ('input_path', 'created_utc', 'submission_state', 'history', 'job_id',
+                'guard', 'receipt', 'needs_review')
+        if len(current) != 1 or any(current[0].get(k) != row.get(k) for k in keys):
+            return [f'Calculation: {row["input_path"]}', 'Local evidence changed; R reload before proceeding.',
+                    'Do not retry or clear a guard from stale evidence.', '',
+                    *json.dumps(evidence, indent=2).splitlines()]
         fields = row.get('scheduler_fields', {})
         lines = [f'Calculation: {row["input_path"]}', f'Job ID: {row.get("job_id") or "not confirmed"}',
                  f'Submission: {row["submission_state"]} | History: {row["history"]}',
@@ -405,11 +524,11 @@ class Workstation:
             lines.append(f'{title}: ' + (', '.join(f'{k}={v}' for k,v in values.items()) or 'unavailable'))
         if row.get('exit_status') is not None:
             lines.append(f'Exit status: {row["exit_status"]} (not proof of scientific success)')
-        try:
-            evidence = self.manager.journal.inspect(attempt_id=row['attempt_id'])
-            lines += ['', 'Local evidence / exact observation:', *json.dumps({'observation':row, 'local_evidence':evidence}, indent=2).splitlines()]
-        except (OSError, ValueError) as exc:
-            lines += ['', f'Local detail unavailable: {exc}']
+        if row['needs_review']:
+            duplicate = sum(r.get('submission_state') == 'accepted' and r.get('job_id') == row.get('job_id')
+                            for r in self.rows) > 1
+            lines[1:1] = recovery_guidance(row, self.manager.paths, duplicate_id=duplicate)
+        lines += ['', 'Local evidence / exact observation:', *json.dumps({'observation':row, 'local_evidence':evidence}, indent=2).splitlines()]
         return lines
 
     def open_detail(self):
@@ -424,7 +543,7 @@ class Workstation:
         """Return a title, selectable or scrollable lines, and fixed context."""
         if self.page in ('Jobs', 'Recovery'):
             wide = width >= 106
-            columns = [('JOB ID',17), ('STATE',22)]
+            columns = [('JOB ID',17), ('REVIEW REASON' if self.page == 'Recovery' else 'STATE',22)]
             if wide:
                 columns += [('QUEUE',10), ('CPU REQ',7), ('WALL USED',15)]
             name_width = max(10, width - sum(n+1 for _,n in columns) - 2)
@@ -433,7 +552,7 @@ class Workstation:
             rows = self.visible_jobs()
             lines = []
             for r in rows:
-                values = [Path(r['input_path']).name, r.get('job_id') or '-', execution_label(r)]
+                values = [Path(r['input_path']).name, r.get('job_id') or '-', recovery_reason(r) if self.page == 'Recovery' else execution_label(r)]
                 if wide:
                     fields = r.get('scheduler_fields', {})
                     values += [fields.get('queue','-'), fields.get('requested',{}).get('ncpus','-'), fields.get('used',{}).get('walltime','-')]
@@ -443,6 +562,11 @@ class Workstation:
                        f'Submission: {row["submission_state"]} | History: {row["history"]} | '
                        f'Evidence: {row.get("reason") or row.get("correlation") or "local receipt"}',
                        resource_summary(row)] if row else ['No matching local attempts.']
+            if self.page == 'Recovery':
+                if row:
+                    context[2] = 'Enter review actions | Keep guard and receipts intact.'
+                elif self.issues:
+                    context = ['Evidence issues may hide unresolved attempts. I inspect; R reload.']
             return title, lines, context
         if self.page == 'New job':
             s = self.settings
@@ -478,7 +602,12 @@ class Workstation:
             return 'LEGACY HISTORY | ' + ('.wulog' if self.history_full else '.wlog'), self.history(), ['H switch history file | / filter | Historical records are not execution status.']
         if self.page == 'Issues':
             return 'EVIDENCE ISSUES', self.issues, ['Esc return to Jobs; no guards are released here.']
-        return 'DETAIL / LAST RESULT', self.detail, [f'Esc return to {self._detail_origin}']
+        context = [f'Esc return to {self._detail_origin}']
+        if self._detail_attempt:
+            selected = next((r for r in self.rows if r['attempt_id'] == self._detail_attempt), None)
+            if not selected or selected['needs_review']:
+                context.insert(0, 'Read-only recovery | Do not retry or clear guards.')
+        return 'DETAIL / LAST RESULT', self.detail, context
 
     def handle(self, key, ask):
         """Handle one action; ask(prompt, initial) returns text or None on cancel."""
@@ -636,7 +765,7 @@ def render_lines(model, height, width):
                           (' | F view | / search' if model.page == 'Jobs' else ' | / search'), 'bold'))
     actions = {
         'Jobs': 'F view | / search | Enter details | Arrows/Pg | Esc',
-        'Recovery': '/ search | Enter details | Arrows/Pg | Esc',
+        'Recovery': '/ search | Enter review | Arrows/Pg | Esc',
         'New job': 'V review | Enter edit | Arrows/Pg move | Esc back',
         'Review': 'S submit | Arrows/Pg scroll | Esc back',
         'Files': ('/ filter | M browse | Enter remove | Esc' if model.selected_only else
