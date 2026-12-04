@@ -312,6 +312,18 @@ class Preset:
         )
 
 
+@dataclass(frozen=True)
+class PresetLibrarySnapshot:
+    """One read-only view of the legacy preset file, including unparsed lines."""
+
+    path: Path
+    original: bytes
+    identity: Optional[Tuple[int, ...]]
+    lines: Tuple[str, ...]
+    entries: Tuple[Tuple[int, Preset], ...]
+    issues: Tuple[str, ...]
+
+
 class PresetManager:
     """Read and update preset definitions."""
 
@@ -333,6 +345,103 @@ class PresetManager:
                 sequence_index += 1
             except ValueError:
                 continue
+
+    def capture_library(self) -> PresetLibrarySnapshot:
+        path = self.paths.presets_file
+        try:
+            original, info = _read_input_snapshot(path)
+            identity = _input_identity(info)
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise ValueError("Preset file is a dangling symbolic link")
+            original, identity = DEFAULT_PRESET_TEMPLATE.encode("utf-8"), None
+        try:
+            lines = tuple(original.decode("utf-8").splitlines(keepends=True))
+        except UnicodeError as exc:
+            raise ValueError("Preset library must be UTF-8; existing bytes were not changed") from exc
+        entries, issues = [], []
+        for line_number, raw in enumerate(lines):
+            line = raw.strip()
+            if not line or line.startswith("##"):
+                continue
+            try:
+                entries.append((line_number, Preset.from_line(line)))
+            except ValueError:
+                issues.append(f"Unparsed preset line {line_number + 1}; preserved unchanged")
+        return PresetLibrarySnapshot(path, original, identity, lines, tuple(entries), tuple(issues))
+
+    @staticmethod
+    def validate_preset(preset: Preset) -> None:
+        SubmitSettings(queue=preset.queue, cores=preset.cores, memory_mb=preset.memory_mb,
+                       walltime=preset.walltime, gaussian_version=preset.gaussian_version,
+                       maxdisk_mb=preset.maxdisk_mb).validate()
+        # A saved row must round-trip through the same legacy parser.
+        if Preset.from_line(preset.to_line()) != preset:
+            raise ValueError("Preset fields do not round-trip in the legacy format")
+
+    def require_current(self, snapshot: PresetLibrarySnapshot) -> None:
+        current = self.capture_library()
+        if (snapshot.path != current.path or snapshot.identity != current.identity or
+                snapshot.original != current.original):
+            raise ValueError("Preset library changed; reload before applying or editing")
+
+    def save_preset(self, snapshot: PresetLibrarySnapshot, number: Optional[int],
+                    preset: Optional[Preset]) -> None:
+        """Append, replace or explicitly delete one row; preserve all other bytes.
+
+        The caller owns confirmation. Indexes follow the existing parser and
+        are not raw line numbers. Existing publication uses the already tested
+        staged replacement primitive. New files use exclusive publication.
+        """
+        self.require_current(snapshot)
+        if number is None and preset is None:
+            raise ValueError("An appended preset needs a value")
+        if preset is not None:
+            self.validate_preset(preset)
+        lines = list(snapshot.lines)
+        if number is not None:
+            if not 1 <= number <= len(snapshot.entries):
+                raise ValueError("Preset index no longer exists")
+            line_index, old = snapshot.entries[number - 1]
+            if preset == old:
+                return
+            if preset is None:
+                del lines[line_index]
+            else:
+                raw = lines[line_index]
+                suffix = raw[len(raw.rstrip("\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029")):]
+                lines[line_index] = preset.to_line() + suffix
+        else:
+            newline = "\r\n" if b"\r\n" in snapshot.original else "\n"
+            if lines and not lines[-1].endswith(("\r", "\n")):
+                lines[-1] += newline
+            lines.append(preset.to_line() + newline)
+        proposed = "".join(lines).encode("utf-8")
+        path = snapshot.path
+        if snapshot.identity is not None:
+            PreparedInput(path, snapshot.original, proposed, snapshot.identity).apply()
+            return
+        # Missing library: publish a complete file, never truncate a file that
+        # appeared after review. Do not initialise unrelated support files.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".gf-preset-", dir=path.parent)
+        stage = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(proposed)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(stage, path)
+            if os.name == "posix":
+                parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(parent)
+                except OSError as exc:
+                    raise OSError("Preset file published but directory durability not confirmed; reload") from exc
+                finally:
+                    os.close(parent)
+        finally:
+            stage.unlink(missing_ok=True)
 
     def show_presets(self) -> None:
         for idx, preset in self.iter_presets():

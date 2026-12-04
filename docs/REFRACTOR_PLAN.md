@@ -117,3 +117,6 @@ See [HPC-PY-I08-R02](receipts/2026-12-04-i08-integrated-qualification.md). All 1
 
 ## W02-R01 dashboard projection checkpoint
 See [HPC-WS-W02-R01](receipts/2026-12-04-workstation-w02-r01.md). The product objective remains the integrated terminal workstation in WORKSTATION_SPEC.md. Imported-evidence resource projection, five status views, persistent selection, refresh-safe detail and snapshot-age display are implemented. Full offline candidate regression: 138/138; retain intermediate failed tests. W02 native site/identity/accounting and live read-only refresh remain held. Next independent increment W03: safe in-session preset editing and task-level file-selection refinement. Preserve I08-R02 N1–N5 and all previous protected functionality.
+
+## W03-R01 interactive management checkpoint
+See [HPC-WS-W03-R01](receipts/2026-12-04-workstation-w03-r01.md). In-session confirmed preset create/edit/delete/apply, preserved legacy format, stale-library checks, filtered batch input selection and cross-directory selected-only view are implemented. Complete exact-candidate replay 152/152, including real packaged terminal replay. W03 actionable recovery/detail and task-level usability remain open; the limiting operational requirement is authorized native read-only status/accounting and N1–N5. No live operation authorized. Preserve prior engine and guard constraints.

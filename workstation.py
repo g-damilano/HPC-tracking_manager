@@ -26,6 +26,7 @@ from submission import SubmissionResult, UNCERTAIN, inspect_execution_snapshot
 TABS = ('Jobs', 'New job', 'Presets', 'History', 'Recovery')
 FIELDS = ('Files', 'Preset', 'Queue', 'Cores', 'Memory', 'Walltime',
           'Gaussian version', 'Max disk', 'Auto-correct', 'Priority', 'Review')
+PRESET_FIELDS = ('Queue', 'Cores', 'Memory', 'Walltime', 'Gaussian version', 'Max disk')
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 JOB_VIEWS = ('All', 'Active', 'Finished', 'Unresolved', 'Review')
 ACTIVE_STATES = frozenset(('running', 'array_running', 'queued', 'held', 'waiting', 'suspended', 'exiting', 'transit'))
@@ -95,6 +96,10 @@ class Workstation:
         self.job_view = 'All'
         self._saved_views = {}
         self._detail_attempt, self._detail_origin = None, 'Jobs'
+        self.file_query, self.selected_only, self._file_rows = '', False, []
+        self._other_file_query = ''
+        self.preset_library, self.preset_edit, self.preset_number = None, None, None
+        self._preset_origin = 'Jobs'
         self.refresh()
 
     def refresh(self):
@@ -153,7 +158,16 @@ class Workstation:
         if self.page in ('Jobs', 'Recovery'):
             row = self.selected_job()
             self._saved_views[self.page] = (self.query, row['attempt_id'] if row else None, self.cursor)
+        previous = self.page
         self.page, self.cursor, self.scroll = page, 0, 0
+        if page == 'Files':
+            self.refresh_files()
+        if page == 'Presets':
+            if previous != 'Preset edit':
+                self._preset_origin = 'New job' if previous == 'New job' else 'Jobs'
+            self.reload_presets()
+        if page != 'Preset edit':
+            self.preset_edit = None
         self.query = ''
         if page in self._saved_views:
             self.query, attempt_id, index = self._saved_views[page]
@@ -182,16 +196,100 @@ class Workstation:
             self.notice = str(exc)
             return []
 
-    def add_file(self, value):
+    def refresh_files(self):
+        previous = self._file_rows[self.cursor] if 0 <= self.cursor < len(self._file_rows) else None
+        paths = self.files if self.selected_only else self.candidates()
+        self._file_rows = [p for p in paths if self.file_query.casefold() in str(p).casefold()]
+        self.cursor = (self._file_rows.index(previous) if previous in self._file_rows else
+                       min(self.cursor, max(0, len(self._file_rows)-1)))
+
+    def _checked_file(self, value):
         path = Path(value).expanduser()
         path = (self.directory / path).absolute() if not path.is_absolute() else path
         path = self.manager._resolve_input_file(str(path))
         self.permitted_path(path)
         if not path.is_file() or path.suffix.lower() != '.com':
             raise ValueError('Select an existing .com input')
-        if path not in self.files:
-            self.files.append(path)
+        return path
+
+    @staticmethod
+    def _file_key(path):
+        try:
+            info = path.stat()
+            return info.st_dev, info.st_ino
+        except OSError:
+            return str(path.absolute())
+
+    def add_files(self, values):
+        # Validate the whole selection before changing the draft; retain the
+        # visible path spelling and deduplicate equivalent file identities.
+        paths = [self._checked_file(value) for value in values]
+        keys = {self._file_key(p) for p in self.files}
+        added = []
+        for path in paths:
+            key = self._file_key(path)
+            if key not in keys:
+                added.append(path)
+                keys.add(key)
+        self.files.extend(added)
         self.batch = None
+        if self.page == 'Files': self.refresh_files()
+        return len(added)
+
+    def add_file(self, value):
+        return self.add_files([value])
+
+    def reload_presets(self):
+        try:
+            self.preset_library = self.presets.capture_library()
+        except (ValueError, OSError) as exc:
+            self.preset_library = None
+            self.notice = f'Preset library unavailable: {exc}'
+        self.cursor = min(self.cursor, max(0, len(self.preset_library.entries)-1)) if self.preset_library else 0
+
+    def begin_preset(self, number=None):
+        if self.preset_library is None:
+            raise ValueError('Reload the preset library first')
+        self.presets.require_current(self.preset_library)
+        if number is None:
+            s = self.settings
+            preset = self.engine.Preset(s.queue, s.cores, s.memory_mb, s.walltime,
+                                        s.gaussian_version, s.maxdisk_mb)
+        else:
+            preset = self.preset_library.entries[number-1][1]
+        self.preset_number = number
+        self.preset_edit = preset.to_line().split(';')
+        self.go('Preset edit')
+        self.notice = 'Edit fields; W reviews and saves. Esc discards edits.'
+
+    def save_preset(self, ask):
+        if any(';' in value or '\n' in value or '\r' in value for value in self.preset_edit):
+            raise ValueError('Use one value per preset field')
+        preset = self.engine.Preset.from_line(';'.join(self.preset_edit))
+        self.presets.validate_preset(preset)
+        if ask('Type SAVE to write this preset only', '') != 'SAVE':
+            self.notice = 'Preset not saved.'
+            return
+        number = self.preset_number
+        self.presets.save_preset(self.preset_library, number, preset)
+        if self.settings.preset_loaded == number and number is not None:
+            self.settings = self.settings.with_updates(preset_loaded=None, whitestripes='')
+        self.go('Presets')
+        self.cursor = (number-1 if number is not None else len(self.preset_library.entries)-1) if self.preset_library else 0
+        self.notice = 'Preset saved. Job draft values unchanged; Enter applies selected preset.'
+
+    def delete_preset(self, ask):
+        if not self.preset_library or not 0 <= self.cursor < len(self.preset_library.entries):
+            return
+        number = self.cursor+1
+        if ask(f'Type DELETE to remove preset {number}; later numbers shift', '') != 'DELETE':
+            self.notice = 'Preset not deleted.'
+            return
+        self.presets.save_preset(self.preset_library, number, None)
+        if self.settings.preset_loaded is not None and self.settings.preset_loaded >= number:
+            self.settings = self.settings.with_updates(preset_loaded=None, whitestripes='')
+        self.reload_presets()
+        self.notice = 'Preset removed. Later indexes shifted; job draft values unchanged.'
 
     def set_field(self, field, value):
         attrs = {'Queue':'queue', 'Cores':'cores', 'Memory':'memory_mb', 'Walltime':'walltime',
@@ -204,13 +302,20 @@ class Workstation:
                 raise ValueError('Memory is required')
         elif field == 'Gaussian version':
             value = value.strip() or None
-        candidate = self.settings.with_updates(**{attrs[field]:value})
+        candidate = self.settings.with_updates(preset_loaded=None, whitestripes="", **{attrs[field]:value})
         candidate.validate()
         self.settings = candidate
         self.batch = None
 
     def apply_preset(self, number):
-        candidate = self.settings.update_from_preset(number, self.presets.get_preset(number))
+        if self.preset_library is not None:
+            self.presets.require_current(self.preset_library)
+            if not 1 <= number <= len(self.preset_library.entries):
+                raise ValueError('Preset index no longer exists')
+            preset = self.preset_library.entries[number-1][1]
+        else:
+            preset = self.presets.get_preset(number)
+        candidate = self.settings.update_from_preset(number, preset)
         candidate.validate()
         self.settings = candidate
         self.go('New job')
@@ -350,12 +455,23 @@ class Workstation:
                 'Draft only. No input writes or scheduler contact until reviewed and confirmed.',
                 'Inputs: ' + (', '.join(p.name for p in self.files) or 'none')]
         if self.page == 'Files':
-            paths = self.candidates()
-            return 'SELECT INPUTS | ' + str(self.directory), [f'[{"x" if p in self.files else " "}] {p.name}' for p in paths], [
-                f'{len(self.files)} selected | A add path | D change directory | C clear | Esc back to draft']
+            paths = self._file_rows
+            title = 'SELECTED INPUTS' if self.selected_only else 'SELECT INPUTS | ' + str(self.directory)
+            return title, [f'[{"x" if p in self.files else " "}] {p if self.selected_only else p.name}' for p in paths], [
+                f'{len(self.files)} selected | {len(paths)} visible | Filter: {self.file_query or "all"}',
+                'A add path | D dir | U parent | C clear']
         if self.page == 'Presets':
-            return 'PRESETS | Enter to apply to new-job draft', [f'{i:>3}  {p.to_line()}' for i,p in self.presets.iter_presets()], [
-                'Applying a preset changes only the draft. Editing the preset file is not in this increment.']
+            if self.preset_library is None:
+                return 'PRESETS | unavailable', [], ['R reload; no changes made.']
+            options = [f'{i:>3}  {p.to_line()}' for i,(_,p) in enumerate(self.preset_library.entries,1)]
+            context = ['Enter apply | A add from draft | E edit | D delete',
+                       f'{len(self.preset_library.issues)} unparsed line(s) preserved | R reload']
+            return 'PRESETS | Enter to apply to new-job draft', options, context
+        if self.page == 'Preset edit':
+            title = 'PRESET EDITOR | ' + (f'Edit {self.preset_number}' if self.preset_number else 'New from draft')
+            return title, [f'{k:<20} {v or "(empty)"}' for k,v in zip(PRESET_FIELDS,self.preset_edit)], [
+                'W save | Enter edit | Esc discard | No job submission',
+                'Draft resources are not changed by saving the library.']
         if self.page == 'Review':
             return 'REVIEW | exact prepared batch', self.review_lines(), ['S confirm submission | Esc return to draft; review invalidated']
         if self.page == 'History':
@@ -373,9 +489,13 @@ class Workstation:
         if key in ('q','Q'):
             return False
         if key == 'esc':
-            self.go('New job' if self.page in ('Review','Files') else self._detail_origin if self.page == 'Details' else 'Jobs'); return True
+            self.go('Presets' if self.page == 'Preset edit' else self._preset_origin if self.page == 'Presets' else 'New job' if self.page in ('Review','Files') else self._detail_origin if self.page == 'Details' else 'Jobs'); return True
         if key == 'n': self.go('New job'); return True
-        if key == 'r': self.notice = self.refresh(); return True
+        if key == 'r':
+            self.notice = self.refresh()
+            if self.page == 'Files': self.refresh_files()
+            if self.page == 'Presets': self.reload_presets()
+            return True
         if key == 'i': self.go('Issues'); return True
         if key == 'l':
             self._detail_origin = self.page if self.page in ('Jobs','Recovery') else 'Jobs'
@@ -395,6 +515,11 @@ class Workstation:
                         raise ValueError('Simulation uses its disposable snapshot only')
                     self.snapshot = path
                     self.notice = self.refresh()
+            elif key == '/' and self.page == 'Files':
+                value = ask('Filter inputs', self.file_query)
+                if value is not None:
+                    self.file_query, self.cursor = value, 0
+                    self.refresh_files()
             elif key == '/' and self.page in ('Jobs','Recovery','History'):
                 value = ask('Filter', self.query)
                 if value is not None: self.query, self.cursor, self.scroll = value, 0, 0
@@ -406,10 +531,13 @@ class Workstation:
                     self.scroll = min(max(0,self.scroll+delta), max(0,len(lines)-1))
                 else: self.cursor = min(max(0,self.cursor+delta),max(0,len(lines)-1))
             elif self.page == 'Files' and key in ('enter',' '):
-                paths = self.candidates()
+                paths = self._file_rows
                 if self.cursor < len(paths):
                     path = paths[self.cursor]
-                    if path in self.files: self.files.remove(path)
+                    if path in self.files:
+                        self.files.remove(path)
+                        self.batch = None
+                        self.refresh_files()
                     else: self.add_file(str(path))
             elif self.page == 'Files' and key == 'a':
                 value = ask('Input path', '')
@@ -417,11 +545,34 @@ class Workstation:
             elif self.page == 'Files' and key == 'd':
                 value = ask('Directory', str(self.directory))
                 if value:
-                    path = Path(value).expanduser().absolute()
+                    path = Path(value).expanduser()
+                    path = (self.directory / path).absolute() if not path.is_absolute() else path
                     self.permitted_path(path)
                     if not path.is_dir(): raise ValueError('Directory not found')
                     self.directory, self.cursor = path, 0
-            elif self.page == 'Files' and key == 'c': self.files = []
+                    if self.selected_only:
+                        self.file_query, self._other_file_query = self._other_file_query, self.file_query
+                    self.selected_only = False
+                    self.refresh_files()
+            elif self.page == 'Files' and key == 'u':
+                path = self.directory.parent
+                self.permitted_path(path)
+                if self.selected_only:
+                    self.file_query, self._other_file_query = self._other_file_query, self.file_query
+                self.directory, self.cursor, self.selected_only = path, 0, False
+                self.refresh_files()
+            elif self.page == 'Files' and key == 'm':
+                self.selected_only = not self.selected_only
+                self.file_query, self._other_file_query = self._other_file_query, self.file_query
+                self.cursor = 0
+                self.refresh_files()
+            elif self.page == 'Files' and key == 'b':
+                if not self.selected_only:
+                    count = self.add_files([str(p) for p in self._file_rows])
+                    self.notice = f'{count} additional input(s) selected; not submitted.'
+            elif self.page == 'Files' and key == 'c':
+                self.files, self.batch = [], None
+                self.refresh_files()
             elif self.page == 'New job' and key == 'enter':
                 field = FIELDS[self.cursor]
                 if field == 'Files': self.go('Files')
@@ -437,8 +588,17 @@ class Workstation:
                     if value is not None: self.set_field(field,value)
             elif self.page == 'New job' and key == 'v': self.prepare()
             elif self.page == 'Presets' and key == 'enter':
-                options = list(self.presets.iter_presets())
-                if self.cursor < len(options): self.apply_preset(options[self.cursor][0])
+                if self.preset_library and self.cursor < len(self.preset_library.entries):
+                    self.apply_preset(self.cursor+1)
+            elif self.page == 'Presets' and key == 'a': self.begin_preset()
+            elif self.page == 'Presets' and key == 'e':
+                if self.preset_library and self.cursor < len(self.preset_library.entries):
+                    self.begin_preset(self.cursor+1)
+            elif self.page == 'Presets' and key == 'd': self.delete_preset(ask)
+            elif self.page == 'Preset edit' and key == 'enter':
+                value = ask(PRESET_FIELDS[self.cursor], self.preset_edit[self.cursor])
+                if value is not None: self.preset_edit[self.cursor] = value
+            elif self.page == 'Preset edit' and key == 'w': self.save_preset(ask)
             elif self.page in ('Jobs','Recovery') and key == 'enter': self.open_detail()
             elif self.page == 'History' and key == 'h': self.history_full = not self.history_full; self.scroll = 0
             elif self.page == 'Review' and key == 's': self.submit(ask('Type SUBMIT to apply this exact batch and queue it', ''))
@@ -479,15 +639,17 @@ def render_lines(model, height, width):
         'Recovery': '/ search | Enter details | Arrows/Pg | Esc',
         'New job': 'V review | Enter edit | Arrows/Pg move | Esc back',
         'Review': 'S submit | Arrows/Pg scroll | Esc back',
-        'Files': 'Enter/Space toggle | A add | D dir | C clear | Esc',
-        'Presets': 'Enter apply | Arrows/Pg move | Esc back',
+        'Files': ('/ filter | M browse | Enter remove | Esc' if model.selected_only else
+                  '/ filter | B add visible | M selected | Enter toggle | Esc'),
+        'Presets': 'Enter apply | A add | E edit | D delete | Esc',
+        'Preset edit': 'Enter edit | W save | Arrows/Pg move | Esc discard',
         'History': 'H history | / search | Arrows/Pg scroll | Esc back',
     }
     tail = [(c,'normal') for c in context[:3]] + [(model.notice,'warning'),
             ('N new | R reload | O import | I issues | L result | Q quit', 'bold'),
             (actions.get(model.page, 'Arrows/Pg scroll | Esc back'), 'normal')]
     count = max(1,height-len(prefix)-len(tail)-1)
-    selectable = model.page in ('Jobs','Recovery','New job','Files','Presets')
+    selectable = model.page in ('Jobs','Recovery','New job','Files','Presets','Preset edit')
     if not selectable:
         lines = wrap_lines(lines,width)
         start = min(model.scroll,max(0,len(lines)-count))
