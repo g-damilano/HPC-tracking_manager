@@ -321,3 +321,160 @@ class AttemptJournal:
         if interrupted_before_submit:
             raise KeyboardInterrupt("Input preparation interrupted; qsub not called")
         return AttemptReport(result, receipt, history, history_error)
+
+# Offline execution evidence is distinct from a qsub acceptance receipt.
+_PBS_STATES = {
+    "Q": "queued", "R": "running", "H": "held", "W": "waiting",
+    "S": "suspended", "U": "suspended", "E": "exiting", "T": "transit",
+    "M": "moved", "B": "array_running", "X": "finished_or_deleted",
+}
+_SNAPSHOT_LIMIT = 32 * 1024 * 1024
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate key in PBS snapshot: {key}")
+        result[key] = value
+    return result
+
+
+def _invalid_json_constant(value):
+    raise ValueError(f"Invalid JSON constant in PBS snapshot: {value}")
+
+
+def _snapshot_time(value) -> datetime:
+    if type(value) is not int or value < 0:
+        raise ValueError("PBS snapshot timestamp must be a nonnegative integer epoch second")
+    try:
+        return datetime.fromtimestamp(value, timezone.utc)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ValueError("PBS snapshot timestamp is outside the supported range") from exc
+
+
+def _receipt_time(value: str) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("Invalid receipt timestamp")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("Receipt timestamp has no timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _integer_attribute(value) -> Optional[int]:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,12}", value, re.ASCII):
+        return int(value)
+    return None
+
+
+def _snapshot_job(job_id: str, record, issues: list) -> dict:
+    """Keep PBS terminal execution evidence separate from scientific success."""
+    row = dict(execution_state="unknown", pbs_state=None, exit_status=None,
+               correlation="exact_job_id_only", reason=None)
+    if not isinstance(record, dict):
+        issues.append(f"Job {job_id}: invalid PBS job record")
+        row["reason"] = "malformed_job_record"
+        return row
+    state = record.get("job_state")
+    row["pbs_state"] = state if isinstance(state, str) else None
+    exit_status = _integer_attribute(record.get("Exit_status"))
+    row["exit_status"] = exit_status
+    if "Exit_status" in record and exit_status is None:
+        issues.append(f"Job {job_id}: invalid Exit_status")
+    if state == "F":
+        substate = _integer_attribute(record.get("substate"))
+        if "[]" in job_id:
+            row.update(execution_state="finished_unknown", reason="array_parent_outcome_not_inferred")
+        elif exit_status is None:
+            row.update(execution_state="finished_unknown", reason="exit_status_unavailable")
+        elif exit_status == 0 and substate in (91, 93):
+            issues.append(f"Job {job_id}: zero exit contradicts terminated/failed substate")
+            row.update(execution_state="finished_unknown", reason="contradictory_terminal_evidence")
+        else:
+            row["execution_state"] = "finished_zero_exit" if exit_status == 0 else "finished_nonzero_exit"
+    elif isinstance(state, str) and state in _PBS_STATES:
+        row["execution_state"] = _PBS_STATES[state]
+    else:
+        issues.append(f"Job {job_id}: unsupported or missing PBS job_state")
+        row["reason"] = "unsupported_job_state"
+    return row
+
+
+def inspect_execution_snapshot(journal: AttemptJournal, snapshot: Path) -> dict:
+    """Correlate local accepted attempts with an explicitly supplied PBS JSON file.
+
+    Never run a scheduler command, mutate the journal, infer completion from
+    absence, or present imported evidence as a live observation. Only exact,
+    server-qualified job IDs with a unique local accepted receipt are eligible.
+    """
+    if not stat.S_ISREG(snapshot.stat().st_mode):
+        raise ValueError("PBS snapshot must be a regular file")
+    with snapshot.open("rb") as handle:
+        raw = handle.read(_SNAPSHOT_LIMIT + 1)
+    if len(raw) > _SNAPSHOT_LIMIT:
+        raise ValueError("PBS snapshot exceeds 32 MiB; export a smaller job selection")
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_json_object,
+                          parse_constant=_invalid_json_constant)
+    except (UnicodeError, RecursionError) as exc:
+        raise ValueError("Invalid PBS snapshot encoding or structure") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("Jobs"), dict):
+        raise ValueError("Expected PBS qstat JSON with a Jobs object")
+    as_of = _snapshot_time(data.get("timestamp"))
+    for key in ("pbs_server", "pbs_version"):
+        if not isinstance(data.get(key), str) or not data[key].strip():
+            raise ValueError(f"PBS snapshot lacks {key}")
+    report = journal.inspect()
+    issues = list(report["issues"])
+    counts = {}
+    for attempt in report["attempts"]:
+        job_id = attempt["job_id"]
+        if attempt["submission_state"] == ACCEPTED and job_id is not None:
+            counts[job_id] = counts.get(job_id, 0) + 1
+    rows = []
+    for attempt in report["attempts"]:
+        job_id = attempt["job_id"]
+        row = dict(attempt, execution_state="unknown", pbs_state=None, exit_status=None,
+                   correlation="not_correlated", reason=None)
+        if attempt["submission_state"] != ACCEPTED:
+            row["reason"] = "no_confirmed_submission_id"
+        elif not isinstance(job_id, str) or "." not in job_id.split("@", 1)[0]:
+            row["reason"] = "job_id_not_server_qualified"
+        elif counts[job_id] != 1:
+            row["reason"] = "duplicate_local_job_id"
+            issues.append(f"Job {job_id}: multiple accepted local attempts share this ID")
+        else:
+            try:
+                created = _receipt_time(attempt["created_utc"])
+            except (ValueError, OverflowError) as exc:
+                issues.append(f"Attempt {attempt['attempt_id']}: {exc}")
+                row["reason"] = "invalid_receipt_timestamp"
+            else:
+                # PBS timestamps have second resolution, unlike local receipts.
+                lower_bound = created.replace(microsecond=0)
+                if as_of < lower_bound:
+                    row["reason"] = "snapshot_predates_attempt"
+                elif job_id not in data["Jobs"]:
+                    row["reason"] = "not_observed_in_snapshot"
+                else:
+                    record = data["Jobs"][job_id]
+                    # A numeric creation time can disprove identity. A missing or
+                    # local-time textual ctime is not evidence of unique identity.
+                    ctime = _integer_attribute(record.get("ctime")) if isinstance(record, dict) else None
+                    if ctime is not None and ctime < lower_bound.timestamp():
+                        row["reason"] = "pbs_job_predates_attempt"
+                        issues.append(f"Job {job_id}: scheduler creation time predates local attempt")
+                    elif ctime is not None and ctime > data["timestamp"]:
+                        row["reason"] = "pbs_job_postdates_snapshot"
+                        issues.append(f"Job {job_id}: scheduler creation time is after snapshot")
+                    else:
+                        row.update(_snapshot_job(job_id, record, issues))
+        rows.append(row)
+    return dict(scope="imported PBS snapshot; not live status or verified job identity",
+                snapshot=dict(path=str(snapshot), sha256=hashlib.sha256(raw).hexdigest(),
+                              timestamp=data["timestamp"], observed_utc=as_of.isoformat(),
+                              pbs_server=data["pbs_server"], pbs_version=data["pbs_version"]),
+                attempts=rows, issues=list(dict.fromkeys(issues)))

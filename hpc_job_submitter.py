@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from pbs_job import PBSJobPlan, prepare_job as prepare_pbs_job, render_resources
-from submission import AttemptJournal, SubmissionResult, execute_qsub
+from submission import AttemptJournal, SubmissionResult, execute_qsub, inspect_execution_snapshot
 
 # --------------------------------------------------------------------------------------
 # Terminal colours (mirroring the bash implementation)
@@ -92,6 +92,8 @@ USAGE_TEXT = textwrap.dedent(
                     inspect local submission receipts or unresolved attempts (no live query)
             {BLUE}--attempt{NC} [attempt ID]
                     show exact local guard and receipt evidence for one attempt
+            {BLUE}--status{NC} [PBS JSON snapshot]
+                    correlate local attempts with an imported snapshot (no live query)
             {BLUE}-r{NC}, {BLUE}--dry-run{NC}
                     show the proposed changes and qsub command without writing or submitting
             {BLUE}--show-summary{NC}
@@ -1038,6 +1040,13 @@ def build_app() -> Tuple[GaussianJobCLI, GaussianJobManager, SubmitSettings]:
 
 
 def main(argv: Sequence[str]) -> int:
+    if argv and argv[0] == "--status":
+        if len(argv) != 2:
+            raise ValueError("Use --status PBS_JSON_FILE as a separate command")
+        report = inspect_execution_snapshot(AttemptJournal(Paths().bin_dir / ".gf-receipts"),
+                                            Path(argv[1]))
+        print(json.dumps(report, ensure_ascii=True, indent=2))
+        return 2 if report["issues"] else 0
     if argv and argv[0] in ("--attempts", "--pending", "--attempt"):
         detail = argv[0] == "--attempt"
         if len(argv) != (2 if detail else 1):

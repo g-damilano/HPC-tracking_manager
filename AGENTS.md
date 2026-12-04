@@ -39,3 +39,6 @@ Read [HPC-PY-I06-R01](docs/receipts/2026-12-03-integrated-packaging.md) first. T
 
 ## Current frontier — I09
 Read [HPC-PY-I09-R01](docs/receipts/2026-12-03-input-recovery.md) first. Current exact candidate: 91 discovery + 6 target tests passed. Atomic input publication and read-only submission evidence inspection are implemented; original negative controls and full logs are retained. No automatic guard clearance, live queries or retries. Recover intended site contracts and R10/I08 execution tracking scope before extending live functionality; qualify native filesystem/Python and operator-confirmed reconciliation. No production merge or installation.
+
+## Current frontier — I08
+Read [HPC-PY-I08-R01](docs/receipts/2026-12-04-execution-status.md). Offline imported PBS JSON status correlation implemented and 44 focused controls passed (16 new, 28 inherited). Recover the remaining inherited tests and run full regression on this exact candidate. Obtain authorized native site fixtures and qualify identity/retention/clock semantics before any live queries or reconciliation. No automatic guard clearance, live scheduler access, production installation or merge.

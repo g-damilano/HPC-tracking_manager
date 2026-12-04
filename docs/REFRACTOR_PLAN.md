@@ -104,3 +104,6 @@ See [HPC-PY-I06-R01](receipts/2026-12-03-integrated-packaging.md) and [full repl
 
 ## I09 operational-safety checkpoint
 See [HPC-PY-I09-R01](receipts/2026-12-03-input-recovery.md). Full exact offline candidate passes 97 tests (76 inherited, 12 new atomic-input, 9 local inspection). Staged replacement, stable identity, metadata checks and duplicate-batch rejection address observed failures; the new --attempts/--pending/--attempt commands support read-only evidence recovery without inferring live job state. I09 is separate from I08 actual tracking. Full native qualification, operator-confirmed reconciliation and site accounting remain HOLD. Review the documented limits before expanding scope.
+
+## I08 execution-status checkpoint
+See [HPC-PY-I08-R01](receipts/2026-12-04-execution-status.md). R10 now has an offline imported PBS snapshot correlation interface (--status FILE), explicitly distinct from live observation or authenticated identity. 16 new and 28 inherited focused tests passed; full inherited suite remains HOLD on this candidate. No new dependency or storage change; legacy history import, native site and operator-confirmed reconciliation remain open. Preserve prior evidence as historical rather than current acceptance.
