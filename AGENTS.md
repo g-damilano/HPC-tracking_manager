@@ -1,5 +1,9 @@
 # HPC-tracking_manager — development instructions
 
+## Current governing product objective — W01
+
+The author now requires a persistent interactive terminal job dashboard plus integrated submission, not parity-only delivery. Read [the workstation specification](docs/WORKSTATION_SPEC.md) and [W01 receipt](docs/receipts/2026-12-04-workstation-w01.md) first. The earlier migration and I08-R02 native gate records remain historical and protected; their parity-only closure boundary is superseded. The W01 vertical slice passed 128/128 offline tests including packaged terminal replay at 80x24 and 120x32. Preserve the direct CLI and shared prepare/execute engine. No native scheduler access, installation, guard release or production merge authorized. W02: qualify native read-only status evidence and the dashboard projection. W03: complete in-session management and task-level UX. W04: separately authorized native qualification.
+
 ## Objective
 Continue the existing Bash-to-Python migration. Deliver a qualified, maintainable Python replacement for the established Gaussian/PBS submission workflow. Keep the user-facing operation simple. Do not reimplement the existing Python port from scratch.
 

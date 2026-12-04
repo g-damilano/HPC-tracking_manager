@@ -15,7 +15,7 @@ import tempfile
 import zipfile
 
 
-MODULES = ('hpc_job_submitter.py', 'pbs_job.py', 'submission.py')
+MODULES = ('hpc_job_submitter.py', 'pbs_job.py', 'submission.py', 'workstation.py')
 COMMAND = 'gf-python'
 MAIN = b'''import sys
 if sys.version_info < (3, 9):
@@ -30,7 +30,7 @@ def sha256(data: bytes) -> str:
 
 
 def archive_bytes(source: Path) -> bytes:
-    """Include only the three runtime modules, an entry point and their manifest."""
+    """Include only the runtime modules, an entry point and their manifest."""
     files = {name: (source / name).read_bytes() for name in MODULES}
     for name, data in files.items():
         compile(data, name, 'exec')

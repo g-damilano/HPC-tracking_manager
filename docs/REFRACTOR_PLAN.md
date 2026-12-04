@@ -1,5 +1,9 @@
 # Python migration — specification, development frontier and acceptance
 
+## Governing product objective update — 2026-12-04
+
+The author explicitly requests a persistent interactive terminal workstation: job dashboard, integrated submission and continuous contextual navigation. The preceding migration is its engine, not the complete product. [Workstation specification W00–W04](WORKSTATION_SPEC.md) is now the controlling interaction and delivery roadmap. Historical R01–R11 and native N1–N5 remain protected constraints; the former parity-only closure decision no longer establishes product readiness. W01 is implemented and passed 128 offline tests. Native read-only status and user-task qualification remain open. No live operations authorized.
+
 ## Scope and source authority
 
 Objective: finish the refactoring of the existing Bash helper into a Python tool that preserves the intended Gaussian/PBS submission and history workflow, can be tested offline, and is straightforward to maintain and install. Existing Python enhancements are part of the preservation scope. Current authorization is for offline development and OpenCode handoff, not HPC deployment or new live operations.

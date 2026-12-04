@@ -92,6 +92,10 @@ USAGE_TEXT = textwrap.dedent(
                     inspect local submission receipts or unresolved attempts (no live query)
             {BLUE}--attempt{NC} [attempt ID]
                     show exact local guard and receipt evidence for one attempt
+            {BLUE}--dashboard{NC} [PBS JSON snapshot]
+                    open the persistent terminal workstation
+            {BLUE}--dashboard-demo{NC}
+                    open the workstation with disposable simulated jobs
             {BLUE}--status{NC} [PBS JSON snapshot]
                     correlate local attempts with an imported snapshot (no live query)
             {BLUE}-r{NC}, {BLUE}--dry-run{NC}
@@ -784,6 +788,14 @@ class GaussianJobCLI:
 # --------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class PreparedBatch:
+    """Bind reviewed inputs, settings and exact PBS plans to one execution."""
+
+    settings: SubmitSettings
+    jobs: Tuple[Tuple[PreparedInput, PBSJobPlan], ...]
+
+
 class GaussianJobManager:
     def __init__(
         self,
@@ -807,6 +819,11 @@ class GaussianJobManager:
         if not files:
             print_usage()
             sys.exit(0)
+        return self.execute_batch(self.prepare_batch(files, settings))
+
+    def prepare_batch(self, files: Sequence[str], settings: SubmitSettings) -> PreparedBatch:
+        if not files:
+            raise ValueError("Select at least one input file")
         settings.validate()
         # Validate and prepare the complete requested set before any persistent writes.
         paths = [self._resolve_input_file(raw) for raw in files]
@@ -822,8 +839,12 @@ class GaussianJobManager:
         template = self.script_manager.read_template()
         plans = [self.script_manager.plan(template, job.path, settings) for job in prepared]
 
+        return PreparedBatch(settings, tuple(zip(prepared, plans)))
+
+    def execute_batch(self, batch: PreparedBatch) -> int:
+        settings = batch.settings
         batch_status = 0
-        for job, plan in zip(prepared, plans):
+        for job, plan in batch.jobs:
             path = job.path
             command = plan.command("<temporary PBS script>")
 
@@ -1040,6 +1061,12 @@ def build_app() -> Tuple[GaussianJobCLI, GaussianJobManager, SubmitSettings]:
 
 
 def main(argv: Sequence[str]) -> int:
+    if argv and argv[0] in ("--dashboard", "--dashboard-demo"):
+        from workstation import launch
+        if len(argv) > 2 or (argv[0] == "--dashboard-demo" and len(argv) != 1):
+            raise ValueError("Use --dashboard [PBS_JSON_FILE] or --dashboard-demo")
+        return launch(sys.modules[__name__], demo=argv[0] == "--dashboard-demo",
+                      snapshot=Path(argv[1]) if len(argv) == 2 else None)
     if argv and argv[0] == "--status":
         if len(argv) != 2:
             raise ValueError("Use --status PBS_JSON_FILE as a separate command")

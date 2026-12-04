@@ -157,7 +157,7 @@ Original batch script adapted from Claire — thanks!
 
 ## Python replacement — development branch
 
-Keep `hpc_job_submitter.py`, `pbs_job.py` and `submission.py` together. From the checkout root, use `python3 hpc_job_submitter.py --help` or `python3 hpc_job_submitter.py --dry-run sample.com`. Dry-run shows the input changes and generated PBS script without writing job files or submitting. The original Bash script remains unchanged. This branch is not yet qualified for live HPC operation; see [the development plan](docs/REFRACTOR_PLAN.md) and [PBS checkpoint](docs/receipts/2026-12-03-pbs-isolation.md). Do not install or submit production jobs until the intended cluster contract has been checked.
+Keep the four runtime modules (`hpc_job_submitter.py`, `pbs_job.py`, `submission.py`, `workstation.py`) together. From the checkout root, use `python3 hpc_job_submitter.py --help` or `python3 hpc_job_submitter.py --dry-run sample.com`. Dry-run shows the input changes and generated PBS script without writing job files or submitting. The original Bash script remains unchanged. This branch is not yet qualified for live HPC operation; see [the development plan](docs/REFRACTOR_PLAN.md) and [PBS checkpoint](docs/receipts/2026-12-03-pbs-isolation.md). Do not install or submit production jobs until the intended cluster contract has been checked.
 
 ### Submission outcomes (development branch)
 
@@ -206,3 +206,18 @@ Use `gf-python --status PBS_JSON_FILE` to correlate a supplied OpenPBS-style JSO
 ### I08 integrated qualification
 
 Complete offline regression of the unchanged I08 runtime passed 113/113 tests (107 discovery, 6 target contracts). Three additional public-source format checks passed separately, covering documented queued and reported finished output projections and a synthetic moved-job case. See [I08-R02 receipt](docs/receipts/2026-12-04-i08-integrated-qualification.md), [raw logs](docs/evidence/i08-r02-raw-logs.tar.gz), and [exact source/test manifest](docs/evidence/i08-r02-source-manifest.json). Public examples are not intended-cluster evidence. Native environment, identity/accounting/clock semantics and operator-confirmed reconciliation remain held; the receipt defines minimum evidence before further runtime changes. No production installation or live queries.
+
+## GF / HPC Workstation — interactive development version
+
+The product target is an integrated terminal dashboard, not merely command-line parity. Use the standalone executable from the existing builder:
+
+```sh
+python3 build_gf.py build --directory dist
+./dist/gf-python --dashboard-demo
+```
+
+Demo uses disposable synthetic jobs and a fake scheduler. It does not read real submission history or submit jobs. In a suitable POSIX terminal, `./dist/gf-python --dashboard` opens the actual local-receipt workspace; an optional PBS JSON snapshot path enables imported execution-status evidence. Existing direct CLI flags and no-argument help remain unchanged. Native HPC operation is not qualified; do not deploy or use real submission until the native gates are satisfied.
+
+Navigate with 1 Jobs, 2 New job, 3 Presets, 4 History, 5 Recovery. Arrow keys and Enter select; Esc returns; N opens the draft; R reloads local/imported evidence; O selects a snapshot; / filters; I opens issues; L shows the last result; Q quits. New job: choose files, apply a preset or edit resource fields, press V to review the exact changes and PBS script. In Review, S opens confirmation; type SUBMIT to execute the reviewed batch. Demo submission is simulated. Drafts survive navigation; confirmed batches are single-use. Native status refresh and in-session preset editing are not implemented yet.
+
+See [workstation specification](docs/WORKSTATION_SPEC.md), [W01 receipt](docs/receipts/2026-12-04-workstation-w01.md), [exact source/test manifest](docs/evidence/workstation-source-manifest.json) and [raw logs](docs/evidence/workstation-raw-logs.tar.gz). Full offline suite: 128/128, including actual packaged curses sessions at two terminal sizes. This is a tested vertical slice, not final usability or native site acceptance.
