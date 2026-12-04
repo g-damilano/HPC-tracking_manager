@@ -107,3 +107,6 @@ See [HPC-PY-I09-R01](receipts/2026-12-03-input-recovery.md). Full exact offline 
 
 ## I08 execution-status checkpoint
 See [HPC-PY-I08-R01](receipts/2026-12-04-execution-status.md). R10 now has an offline imported PBS snapshot correlation interface (--status FILE), explicitly distinct from live observation or authenticated identity. 16 new and 28 inherited focused tests passed; full inherited suite remains HOLD on this candidate. No new dependency or storage change; legacy history import, native site and operator-confirmed reconciliation remain open. Preserve prior evidence as historical rather than current acceptance.
+
+## I08-R02 complete offline qualification
+See [HPC-PY-I08-R02](receipts/2026-12-04-i08-integrated-qualification.md). All 17 inherited runtime/test files recovered exactly; 113/113 complete parent tests passed and three new public-format controls passed separately on unchanged runtime. This closes the prior complete offline replay hold. Public sources corroborate selected format/state behavior only, not identity or actual site semantics. Exact manifest and raw evidence retained. Next required: intended native host/site evidence and operator-confirmed accounting/guard reconciliation according to N1–N5. Do not expand the runtime without evidence of a material need.

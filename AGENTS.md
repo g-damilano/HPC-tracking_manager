@@ -42,3 +42,6 @@ Read [HPC-PY-I09-R01](docs/receipts/2026-12-03-input-recovery.md) first. Current
 
 ## Current frontier — I08
 Read [HPC-PY-I08-R01](docs/receipts/2026-12-04-execution-status.md). Offline imported PBS JSON status correlation implemented and 44 focused controls passed (16 new, 28 inherited). Recover the remaining inherited tests and run full regression on this exact candidate. Obtain authorized native site fixtures and qualify identity/retention/clock semantics before any live queries or reconciliation. No automatic guard clearance, live scheduler access, production installation or merge.
+
+## Current frontier — I08-R02
+Read [HPC-PY-I08-R02](docs/receipts/2026-12-04-i08-integrated-qualification.md) first. Full I08 parent replay 113/113 PASS plus 3/3 separate public-format controls; runtime unchanged. Use the [exact source/test manifest](docs/evidence/i08-r02-source-manifest.json) to avoid repeated file recovery. The full offline regression hold is resolved for this runtime. Next limiting work is intended-cluster qualification, N1–N5 in the receipt. Do not add speculative features or rerun unchanged tests to manufacture convergence. Native queries, submission, installation, guard release and production merge remain unauthorized.
