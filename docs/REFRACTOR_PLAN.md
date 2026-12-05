@@ -126,3 +126,6 @@ See [HPC-WS-W03-R02](receipts/2026-12-04-workstation-w03-r02.md). Preserve W03-R
 
 ## W02-R02 checkpoint
 See [HPC-WS-W02-R02](receipts/2026-12-05-workstation-w02-r02.md). W03 was already implemented in the current parent; preserve it. Manual bounded PBS status adapter and dashboard integration implemented, tested only with fake transports. 189 distinct final methods passed across interrupted discovery and separate terminal/target replays. Next qualify intended site and user tasks under N1–N5/W04; no live action authorized.
+
+## W04-R01 preflight checkpoint
+See [HPC-WS-W04-R01](receipts/2026-12-05-workstation-w04-r01.md) and [operator guide](../NATIVE_PREFLIGHT.md). W02-R02 runtime and inherited tests unchanged; independent no-scheduler native preflight implemented and 18 focused controls passed. Prior 189 distinct split-run controls are not new execution evidence. N1–N5 and actual user/host acceptance remain held. Obtain intended site evidence rather than expanding disconnected features.
