@@ -257,3 +257,9 @@ The standalone preflight passed 18 focused tests. The workstation runtime and pr
 ### W04-R02 integrated replay and demo
 
 The exact W04-R01 source/test set was recovered locally without runtime changes. Complete uninterrupted discovery 201/201 and separate target contracts 6/6 passed (207/207). The rebuilt standalone matches the previous W02-R02 SHA-256 pin. Use the [operator demo acceptance guide](DEMO_ACCEPTANCE.md) to exercise the integrated tasks with disposable data. Native host and actual user acceptance remain held. See [W04-R02 receipt](docs/receipts/2026-12-05-workstation-w04-r02.md), [verified manifest](docs/evidence/w04-r02-verified-manifest.json) and [raw regression](docs/evidence/w04-r02-regression.tar.xz).
+
+### W03-R03 — responsive History
+
+W03-R03 makes History a bounded read-only observation, caches filtered/wrapped rows, and shares protected file reading with Recovery. Press 4 for History, H to switch logs, R to explicitly reload, / to search. Observation time and counts distinguish missing, empty, no matches and unavailable; redraw does not re-read. Limits: 16 MiB and 100,000 rows, no live authority or mutation. Current scoped replay 157/157 (141 inherited + 16 new), 66 inherited not run; prior 207/207 belongs to W04-R02 only. Local matched 10,000-row benchmark: median 1.446675 to 0.046564 s across 20 renders; 20 to one file open/wrap. Native and user acceptance remain held.
+
+See [receipt](docs/receipts/2026-12-05-workstation-w03-r03.md), [manifest](docs/evidence/w03r03-source-manifest.json) and [raw evidence](docs/evidence/w03r03-raw-logs.tar.xz).

@@ -87,6 +87,7 @@ def execution_label(row):
 
 HISTORY_SCAN_LIMIT = 16 * 1024 * 1024
 HISTORY_DISPLAY_LIMIT = 4
+HISTORY_ROW_LIMIT = 100_000
 
 
 def recovery_reason(row):
@@ -105,6 +106,55 @@ def recovery_reason(row):
     return 'Evidence needs review'
 
 
+def read_history_lines(path, *, replace_invalid=False):
+    """One bounded, stable, read-only legacy log observation.
+
+    Refuse nonregular files and final-component links. Check the opened file
+    and pathname identity before/after reading; this is not a filesystem lock.
+    """
+    path = Path(path)
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    initial = path.lstat()
+    if not stat.S_ISREG(initial.st_mode):
+        raise ValueError('not a regular file; symbolic links are not followed')
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, 'rb') as handle:
+        before = os.fstat(handle.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError('not a regular file')
+        if identity(initial) != identity(before):
+            raise ValueError('history changed before read; reload')
+        if before.st_size > HISTORY_SCAN_LIMIT:
+            raise ValueError('history exceeds size limit; inspect separately')
+        raw = handle.read(HISTORY_SCAN_LIMIT + 1)
+        if len(raw) > HISTORY_SCAN_LIMIT:
+            raise ValueError('history exceeds size limit; inspect separately')
+        after = os.fstat(handle.fileno())
+    current = path.lstat()
+    if (not stat.S_ISREG(current.st_mode) or identity(before) != identity(after)
+            or identity(after) != identity(current)):
+        raise ValueError('history changed during read; reload')
+    warning = None
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeError:
+        if not replace_invalid:
+            raise
+        text = raw.decode('utf-8', errors='replace')
+        warning = 'Invalid UTF-8 replaced for display only.'
+    # Bound the number of Python objects before allocating splitlines(). Match
+    # str.splitlines separators, including CRLF as one boundary.
+    for count, _ in enumerate(re.finditer(r'\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]', text), 1):
+        if count > HISTORY_ROW_LIMIT:
+            raise ValueError('history exceeds row limit; inspect separately')
+    lines = text.splitlines()
+    if len(lines) > HISTORY_ROW_LIMIT:
+        raise ValueError('history exceeds row limit; inspect separately')
+    return lines, warning
+
+
 def legacy_history_evidence(path, job_id):
     """Bounded read of exact-ID candidates, not unique attempt identification.
 
@@ -112,23 +162,9 @@ def legacy_history_evidence(path, job_id):
     authority to repair a log, release a guard or infer a scheduler outcome.
     """
     try:
-        flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
-        fd = os.open(path, flags)
-        with os.fdopen(fd, 'rb') as handle:
-            before = os.fstat(handle.fileno())
-            if not stat.S_ISREG(before.st_mode):
-                raise ValueError('not a regular file')
-            raw = handle.read(HISTORY_SCAN_LIMIT + 1)
-            if len(raw) > HISTORY_SCAN_LIMIT:
-                raise ValueError('history exceeds size limit; inspect separately')
-            after = os.fstat(handle.fileno())
-        current = path.stat()
-        def identity(info):
-            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        if identity(before) != identity(after) or identity(after) != identity(current):
-            raise ValueError('history changed during read; reload')
+        lines, _ = read_history_lines(path)
         count, malformed, matches = 0, 0, []
-        for line in raw.decode('utf-8').splitlines():
+        for line in lines:
             if not line.strip():
                 continue
             fields = line.split(' | ')
@@ -211,6 +247,7 @@ class Workstation:
         self.files, self.batch, self.detail, self.last_result = [], None, [], []
         self.rows, self.issues, self.observed = [], [], None
         self.history_full = False
+        self._clear_history()
         self.job_view = 'All'
         self._saved_views = {}
         self._detail_attempt, self._detail_origin = None, 'Jobs'
@@ -321,6 +358,8 @@ class Workstation:
             row = self.selected_job()
             self._saved_views[self.page] = (self.query, row['attempt_id'] if row else None, self.cursor)
         previous = self.page
+        if previous == 'History' and page != 'History':
+            self._clear_history()
         self.page, self.cursor, self.scroll = page, 0, 0
         if page == 'Files':
             self.refresh_files()
@@ -331,6 +370,8 @@ class Workstation:
         if page != 'Preset edit':
             self.preset_edit = None
         self.query = ''
+        if page == 'History':
+            self.reload_history()
         if page in self._saved_views:
             self.query, attempt_id, index = self._saved_views[page]
             self._select_attempt(attempt_id, index)
@@ -541,16 +582,47 @@ class Workstation:
                        2:'Stopped or uncertain. Inspect recovery evidence; do not retry blindly.'}.get(code, 'Review result.')
         return code
 
-    def history(self):
+    def _clear_history(self):
+        self._history_rows = []
+        self._history_loaded = None
+        self._history_error = None
+        self._history_warning = None
+        self._history_filter = None
+        self._history_filtered = []
+        self._history_wrap_key = None
+        self._history_wrapped = []
+
+    def reload_history(self):
+        """Read on entry, explicit reload or log switch; never on redraw."""
+        self._clear_history()
+        self.scroll = 0
         path = self.manager.paths.full_log_file if self.history_full else self.manager.paths.log_file
         try:
-            # Retain the established format and avoid claiming historical identity.
-            lines = path.read_text(errors='replace').splitlines()
+            lines, self._history_warning = read_history_lines(path, replace_invalid=True)
         except FileNotFoundError:
-            lines = []
-        except OSError as exc:
-            return [f'History unavailable: {exc}']
-        return [line for line in reversed(lines) if self.query.casefold() in line.casefold()]
+            self._history_error = 'History file missing; R reload.'
+        except (OSError, ValueError, UnicodeError) as exc:
+            self._history_error = f'History unavailable: {exc}'
+        else:
+            self._history_rows = list(reversed(lines))
+            self._history_loaded = datetime.now(timezone.utc).strftime('%H:%M:%SZ')
+
+    def history(self):
+        """Filter the current observation in memory, retaining newest-first order."""
+        query = self.query.casefold()
+        if self._history_filter != query:
+            self._history_filtered = ([line for line in self._history_rows if query in line.casefold()]
+                                      if query else self._history_rows)
+            self._history_filter = query
+            self._history_wrap_key = None
+        return self._history_filtered
+
+    def _wrapped_history(self, lines, width):
+        key = (self._history_filter, width)
+        if self._history_wrap_key != key:
+            self._history_wrapped = wrap_lines(lines, width)
+            self._history_wrap_key = key
+        return self._history_wrapped
 
     def _detail_lines(self, row):
         try:
@@ -655,7 +727,20 @@ class Workstation:
         if self.page == 'Review':
             return 'REVIEW | exact prepared batch', self.review_lines(), ['S confirm submission | Esc return to draft; review invalidated']
         if self.page == 'History':
-            return 'LEGACY HISTORY | ' + ('.wulog' if self.history_full else '.wlog'), self.history(), ['H switch history file | / filter | Historical records are not execution status.']
+            title = 'LEGACY HISTORY | ' + ('.wulog' if self.history_full else '.wlog')
+            rows = self.history()
+            context = ['Historical records are not execution status.']
+            if self._history_error:
+                return title, [self._history_error], ['History unavailable | R reload', *context]
+            status = (f'Loaded {self._history_loaded} | {len(rows)}/{len(self._history_rows)} rows | R reload')
+            if self._history_warning:
+                context.insert(0, self._history_warning)
+            context.insert(0, status)
+            if not self._history_rows:
+                rows = ['Empty log.']
+            elif not rows:
+                rows = ['No matching history rows.']
+            return title, rows, context
         if self.page == 'Issues':
             return 'EVIDENCE ISSUES', self.issues, ['Esc return to Jobs; no guards are released here.']
         context = [f'Esc return to {self._detail_origin}']
@@ -683,6 +768,7 @@ class Workstation:
             self.notice = self.refresh(query=self.can_query())
             if self.page == 'Files': self.refresh_files()
             if self.page == 'Presets': self.reload_presets()
+            if self.page == 'History': self.reload_history()
             return True
         if key == 'i': self.go('Issues'); return True
         if key == 'l':
@@ -715,7 +801,8 @@ class Workstation:
                 delta = {'up':-1,'down':1,'pageup':-8,'pagedown':8}[key]
                 _, lines, _ = self.body(self.view_width-1)
                 if self.page in ('Review','Details','Issues','History'):
-                    lines = wrap_lines(lines, self.view_width)
+                    lines = (self._wrapped_history(lines, self.view_width) if self.page == 'History'
+                             else wrap_lines(lines, self.view_width))
                     self.scroll = min(max(0,self.scroll+delta), max(0,len(lines)-1))
                 else: self.cursor = min(max(0,self.cursor+delta),max(0,len(lines)-1))
             elif self.page == 'Files' and key in ('enter',' '):
@@ -788,7 +875,9 @@ class Workstation:
                 if value is not None: self.preset_edit[self.cursor] = value
             elif self.page == 'Preset edit' and key == 'w': self.save_preset(ask)
             elif self.page in ('Jobs','Recovery') and key == 'enter': self.open_detail()
-            elif self.page == 'History' and key == 'h': self.history_full = not self.history_full; self.scroll = 0
+            elif self.page == 'History' and key == 'h':
+                self.history_full = not self.history_full
+                self.reload_history()
             elif self.page == 'Review' and key == 's': self.submit(ask('Type SUBMIT to apply this exact batch and queue it', ''))
         except (ValueError, OSError) as exc:
             self.notice = str(exc)
@@ -798,8 +887,13 @@ class Workstation:
 def wrap_lines(lines, width):
     # Character wrapping preserves leading whitespace and the complete text.
     width = max(10, width-2)
-    return [part for line in lines for part in ([clean(line)[i:i+width]
-            for i in range(0,len(clean(line)),width)] or [''])]
+    result = []
+    for line in lines:
+        text = clean(line)
+        result.extend(text[i:i+width] for i in range(0, len(text), width))
+        if not text:
+            result.append('')
+    return result
 
 
 def render_lines(model, height, width):
@@ -844,7 +938,7 @@ def render_lines(model, height, width):
     count = max(1,height-len(prefix)-len(tail)-1)
     selectable = model.page in ('Jobs','Recovery','New job','Files','Presets','Preset edit')
     if not selectable:
-        lines = wrap_lines(lines,width)
+        lines = model._wrapped_history(lines, width) if model.page == 'History' else wrap_lines(lines,width)
         start = min(model.scroll,max(0,len(lines)-count))
     else:
         start = max(0, model.cursor-count+1)

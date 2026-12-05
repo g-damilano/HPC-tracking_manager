@@ -83,3 +83,7 @@ The runtime remains the W02-R02 candidate. W04 now includes a separate [operator
 ## W04-R02 complete offline replay (2026-12-05)
 
 No runtime change. All 28 exact source/test files were recovered and the matching standalone executable rebuilt. Uninterrupted 201-test discovery and six target contracts passed; no failures or skips. The previous complete-replay hold is closed for this offline source. Use the [operator demo acceptance guide](../DEMO_ACCEPTANCE.md) for five integrated user tasks. Keep actual human usability and native N1–N5 separate from functional evidence. See [receipt](receipts/2026-12-05-workstation-w04-r02.md).
+
+## W03-R03 History observation contract (2026-12-05)
+
+W03-R03 makes History a bounded read-only observation, caches filtered/wrapped rows, and shares protected file reading with Recovery. Press 4 for History, H to switch logs, R to explicitly reload, / to search. Observation time and counts distinguish missing, empty, no matches and unavailable; redraw does not re-read. Limits: 16 MiB and 100,000 rows, no live authority or mutation. Current scoped replay 157/157 (141 inherited + 16 new), 66 inherited not run; prior 207/207 belongs to W04-R02 only. Local matched 10,000-row benchmark: median 1.446675 to 0.046564 s across 20 renders; 20 to one file open/wrap. Native and user acceptance remain held. Keep History and Recovery read-only, preserve log formats, show explicit reload and provenance; never infer scheduler identity, acceptance or completion from legacy logs. See [receipt](receipts/2026-12-05-workstation-w03-r03.md).
