@@ -9,9 +9,12 @@ import hashlib
 import json
 import os
 import re
+import selectors
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -470,6 +473,12 @@ def inspect_execution_snapshot(journal: AttemptJournal, snapshot: Path) -> dict:
         raise ValueError("PBS snapshot must be a regular file")
     with snapshot.open("rb") as handle:
         raw = handle.read(_SNAPSHOT_LIMIT + 1)
+    return _inspect_execution_bytes(journal.inspect(), raw, str(snapshot))
+
+
+def _inspect_execution_bytes(report: dict, raw: bytes, source: str,
+                             requested_ids=None) -> dict:
+    """One correlation implementation for files and explicitly requested PBS output."""
     if len(raw) > _SNAPSHOT_LIMIT:
         raise ValueError("PBS snapshot exceeds 32 MiB; export a smaller job selection")
     try:
@@ -483,8 +492,9 @@ def inspect_execution_snapshot(journal: AttemptJournal, snapshot: Path) -> dict:
     for key in ("pbs_server", "pbs_version"):
         if not isinstance(data.get(key), str) or not data[key].strip():
             raise ValueError(f"PBS snapshot lacks {key}")
-    report = journal.inspect()
     issues = list(report["issues"])
+    if requested_ids is not None and any(key not in requested_ids for key in data["Jobs"]):
+        issues.append("PBS returned unrequested jobs; their records were ignored")
     counts = {}
     for attempt in report["attempts"]:
         job_id = attempt["job_id"]
@@ -502,6 +512,8 @@ def inspect_execution_snapshot(journal: AttemptJournal, snapshot: Path) -> dict:
         elif counts[job_id] != 1:
             row["reason"] = "duplicate_local_job_id"
             issues.append(f"Job {job_id}: multiple accepted local attempts share this ID")
+        elif requested_ids is not None and job_id not in requested_ids:
+            row["reason"] = "not_requested_in_query"
         else:
             try:
                 created = _receipt_time(attempt["created_utc"])
@@ -530,7 +542,102 @@ def inspect_execution_snapshot(journal: AttemptJournal, snapshot: Path) -> dict:
                         row.update(_snapshot_job(job_id, record, issues))
         rows.append(row)
     return dict(scope="imported PBS snapshot; not live status or verified job identity",
-                snapshot=dict(path=str(snapshot), sha256=hashlib.sha256(raw).hexdigest(),
+                snapshot=dict(path=source, sha256=hashlib.sha256(raw).hexdigest(),
                               timestamp=data["timestamp"], observed_utc=as_of.isoformat(),
                               pbs_server=data["pbs_server"], pbs_version=data["pbs_version"]),
                 attempts=rows, issues=list(dict.fromkeys(issues)))
+
+
+# Candidate native transport. It is invoked only through an explicit manual
+# refresh in opt-in mode. No default destination, background polling or retry.
+_QUERY_ID = re.compile(r"[0-9]{1,20}(?:\[[0-9]{0,12}\])?\.[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}", re.ASCII)
+QUERY_LIMIT = 32
+_QUERY_TIMEOUT = 15.0
+_QUERY_STDERR_LIMIT = 64 * 1024
+
+
+def _query_pbs(job_ids: Sequence[str], *, timeout: float = _QUERY_TIMEOUT) -> bytes:
+    """Run one bounded, explicit-ID qstat request on a POSIX host.
+
+    Reject any partial/error response. Never interpret a failed lookup as a
+    terminal outcome. Do not persist stdout or expose raw scheduler diagnostics.
+    """
+    if os.name != "posix":
+        raise ValueError("Manual PBS query requires POSIX pipe support")
+    if (not job_ids or len(job_ids) > QUERY_LIMIT or len(set(job_ids)) != len(job_ids) or
+            any(not _QUERY_ID.fullmatch(job_id) for job_id in job_ids)):
+        raise ValueError("PBS query requires a bounded set of unique server-qualified job IDs")
+    argv = ["qstat", "-f", "-x", "-F", "json", *job_ids]
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as proc:
+        buffers = {"stdout": bytearray(), "stderr": bytearray()}
+        limits = {"stdout": _SNAPSHOT_LIMIT, "stderr": _QUERY_STDERR_LIMIT}
+        deadline = time.monotonic() + timeout
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
+                selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ValueError("PBS query timed out; execution status unavailable")
+                    for key, _ in selector.select(remaining):
+                        name = key.data
+                        chunk = os.read(key.fileobj.fileno(), min(65536, limits[name] - len(buffers[name]) + 1))
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                            continue
+                        buffers[name].extend(chunk)
+                        if len(buffers[name]) > limits[name]:
+                            raise ValueError(f"PBS query {name} exceeded the size limit")
+            try:
+                code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise ValueError("PBS query timed out; execution status unavailable") from exc
+        except BaseException:
+            # This is the dedicated local qstat process group, not an HPC job.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            raise
+        if code != 0:
+            raise ValueError(f"PBS query returned exit {code}; no partial results used")
+        if buffers["stderr"].strip():
+            raise ValueError("PBS query reported diagnostics; no partial results used")
+        return bytes(buffers["stdout"])
+
+
+def inspect_scheduler_status(journal: AttemptJournal, attempt_ids: Optional[Sequence[str]], *, transport=None) -> dict:
+    """Query a bounded subset of the current, uniquely identified local receipts.
+
+    None means the current unfiltered local receipt set. Otherwise use the
+    explicit attempt selection. An empty or ambiguous selection never becomes
+    an unscoped qstat request.
+    """
+    before = journal.inspect()
+    selected = ({row["attempt_id"] for row in before["attempts"]}
+                if attempt_ids is None else set(attempt_ids))
+    counts = {}
+    for row in before["attempts"]:
+        job_id = row.get("job_id")
+        if row["submission_state"] == ACCEPTED and job_id:
+            counts[job_id] = counts.get(job_id, 0) + 1
+    eligible = [row["job_id"] for row in before["attempts"]
+                if row["attempt_id"] in selected and row["submission_state"] == ACCEPTED
+                and row.get("job_id") and _QUERY_ID.fullmatch(row["job_id"])
+                and counts[row["job_id"]] == 1]
+    requested = eligible[:QUERY_LIMIT]
+    if not requested:
+        return dict(before, snapshot=None, query=dict(requested=0, eligible=0),
+                    scope="local submission evidence; no eligible job IDs queried")
+    raw = (transport or _query_pbs)(requested)
+    after = journal.inspect()
+    if before != after:
+        raise ValueError("Local submission evidence changed during PBS query; reload before requesting again")
+    result = _inspect_execution_bytes(after, raw, "qstat", set(requested))
+    result["scope"] = "manual PBS query result; not continuous status or verified job identity"
+    result["query"] = dict(requested=len(requested), eligible=len(eligible))
+    result["snapshot"].update(source="qstat", requested=len(requested), eligible=len(eligible))
+    return result

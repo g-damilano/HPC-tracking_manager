@@ -1,7 +1,7 @@
 """Persistent terminal workstation over the existing Gaussian/PBS engine.
 
-Only explicit, reviewed submissions call the scheduler. Status is imported
-observation, never a live query. Controller and display model are testable
+Only explicit, reviewed submissions or manual opt-in status refreshes call
+the scheduler. Controller and display model are testable
 without a terminal; curses is loaded only by the interactive entry point.
 """
 from __future__ import annotations
@@ -21,7 +21,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from submission import SubmissionResult, UNCERTAIN, inspect_execution_snapshot
+from submission import (SubmissionResult, UNCERTAIN, inspect_execution_snapshot,
+                        inspect_scheduler_status)
 
 
 TABS = ('Jobs', 'New job', 'Presets', 'History', 'Recovery')
@@ -51,6 +52,11 @@ def snapshot_label(observed):
     delta = datetime.now(timezone.utc).timestamp() - observed['timestamp']
     age = ('clock ahead ' if delta < 0 else 'age ') + age_label(delta)
     instant = datetime.fromtimestamp(observed['timestamp'], timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
+    if observed.get('source') == 'qstat':
+        kind = 'PBS retained' if 'retained' in observed else 'PBS result'
+        scope = (f'{observed["retained"]} retained' if 'retained' in observed else
+                 f'{observed["requested"]}/{observed["eligible"]} IDs')
+        return f'{kind} | {age} | {scope} | {instant} | {observed["pbs_server"]}'
     return f'Snapshot not live | {age} | {instant} | {observed["pbs_server"]}'
 
 
@@ -186,7 +192,12 @@ def recovery_guidance(row, paths, *, duplicate_id=False):
 
 
 class Workstation:
-    def __init__(self, engine, manager, presets, settings, directory, snapshot=None, demo=False):
+    def __init__(self, engine, manager, presets, settings, directory, snapshot=None, demo=False,
+                 *, manual_pbs=False, status_transport=None):
+        if demo and manual_pbs:
+            raise ValueError('Simulation cannot enable native PBS queries')
+        self.manual_pbs = manual_pbs
+        self.status_transport = status_transport
         self.engine, self.manager, self.presets = engine, manager, presets
         self.settings = settings.with_updates(quiet=True, dry_run=False, show_summary=False)
         self.directory = Path(directory).absolute()
@@ -209,14 +220,32 @@ class Workstation:
         self._preset_origin = 'Jobs'
         self.refresh()
 
-    def refresh(self):
-        """Reload evidence without changing the selected attempt or inventing live state."""
+    def can_query(self):
+        return self.manual_pbs and not self.demo and not self.snapshot and self.page == 'Jobs'
+
+    def refresh(self, *, query=False, one=False):
+        """Reload evidence; a PBS call requires an explicit Jobs-page action."""
         selected = self.selected_job()
         selected_id = selected.get('attempt_id') if selected else None
+        query = query and self.can_query()
+        requested = ([selected_id] if selected_id else []) if one else (
+            None if self.job_view == 'All' and not self.query else
+            [row['attempt_id'] for row in self.visible_jobs()])
+        previous_observed = self.observed
         self.observed = None
         failure = None
         try:
-            if self.snapshot:
+            if query:
+                try:
+                    report = inspect_scheduler_status(self.manager.journal, requested,
+                                                      transport=self.status_transport)
+                    self.observed = report['snapshot']
+                except (ValueError, OSError, KeyboardInterrupt) as exc:
+                    detail = 'interrupted' if isinstance(exc, KeyboardInterrupt) else str(exc)
+                    failure = f'PBS query unavailable: {detail}. Try P or narrow search.'
+                    report = self.manager.journal.inspect()
+                    report['issues'].append(failure)
+            elif self.snapshot:
                 try:
                     report = inspect_execution_snapshot(self.manager.journal, self.snapshot)
                     self.observed = report['snapshot']
@@ -226,6 +255,25 @@ class Workstation:
                     report['issues'].append(failure)
             else:
                 report = self.manager.journal.inspect()
+                # Keep the original timestamp on unchanged, uniquely matched
+                # observations during local-only reloads (including post-submit).
+                # Drop prior observations on a failed query, changed identity,
+                # duplicated job ID or evidence issues. No new status is inferred.
+                if (self.manual_pbs and previous_observed and previous_observed.get('source') == 'qstat'
+                        and not self.issues and not report['issues']):
+                    prior = {row['attempt_id']: row for row in self.rows}
+                    counts = Counter(row.get('job_id') for row in report['attempts']
+                                     if row['submission_state'] == 'accepted')
+                    retained = 0
+                    for index, row in enumerate(report['attempts']):
+                        old = prior.get(row['attempt_id'])
+                        if (old and row['submission_state'] == 'accepted' and counts[row['job_id']] == 1
+                                and old.get('execution_state', 'unknown') != 'unknown'
+                                and all(old.get(key) == value for key, value in row.items())):
+                            report['attempts'][index] = old
+                            retained += 1
+                    if retained:
+                        self.observed = dict(previous_observed, retained=retained)
         except (ValueError, OSError) as exc:
             failure = f'Local evidence unavailable: {exc}'
             report = {'attempts': [], 'issues': [failure]}
@@ -238,6 +286,13 @@ class Workstation:
             self.scroll = 0
         if failure:
             return failure
+        if query:
+            if self.observed:
+                return (f'PBS query: {self.observed["requested"]}/{self.observed["eligible"]} eligible IDs requested. '
+                        'Other jobs not observed; no job changes.')
+            return 'No eligible confirmed IDs in selection; no query made. Choose All or search.'
+        if self.observed and self.observed.get('source') == 'qstat':
+            return 'Previous PBS observations retained; no new scheduler query.'
         return 'Imported snapshot reloaded; no live query.' if self.observed else 'Local evidence refreshed; no scheduler query.'
 
     def visible_jobs(self):
@@ -515,8 +570,9 @@ class Workstation:
                  f'Submission: {row["submission_state"]} | History: {row["history"]}',
                  f'Execution: {execution_label(row)} | Review required: {"yes" if row["needs_review"] else "no"}',
                  f'Evidence: {row.get("reason") or row.get("correlation") or "local receipt"}',
-                 (f'Imported snapshot: {self.observed["observed_utc"]} | {self.observed["pbs_server"]}'
-                  if self.observed else 'No imported execution observation.'),
+                 ((('Manual PBS result: ' if self.observed.get('source') == 'qstat' else 'Imported snapshot: ') +
+                   f'{self.observed["observed_utc"]} | {self.observed["pbs_server"]}')
+                  if self.observed else 'No execution observation.'),
                  'Scheduler fields (as reported; not scientific progress):',
                  f'Queue: {fields.get("queue", "unavailable")}']
         for title, key in (('Requested', 'requested'), ('Used', 'used'), ('Times (as reported)', 'times')):
@@ -620,8 +676,11 @@ class Workstation:
         if key == 'esc':
             self.go('Presets' if self.page == 'Preset edit' else self._preset_origin if self.page == 'Presets' else 'New job' if self.page in ('Review','Files') else self._detail_origin if self.page == 'Details' else 'Jobs'); return True
         if key == 'n': self.go('New job'); return True
+        if key == 'p' and self.can_query():
+            self.notice = self.refresh(query=True, one=True)
+            return True
         if key == 'r':
-            self.notice = self.refresh()
+            self.notice = self.refresh(query=self.can_query())
             if self.page == 'Files': self.refresh_files()
             if self.page == 'Presets': self.reload_presets()
             return True
@@ -750,10 +809,13 @@ def render_lines(model, height, width):
     model.view_width, model.view_height = width, height
     running, queued, finished, review, unknown = model.counts()
     source = (snapshot_label(model.observed) if model.observed else
-              'Snapshot unavailable | local receipts only' if model.snapshot else 'Local receipts only | execution not observed')
+              'Snapshot unavailable | local receipts only' if model.snapshot else
+              'Manual PBS | R in Jobs to query; no current result' if model.manual_pbs else
+              'Local receipts only | execution not observed')
     title, lines, context = model.body(width-1)
     issue_label = f'{len(model.issues)} evidence issue(s) | I inspect' if model.issues else 'No reported evidence issues'
-    prefix = [('GF / HPC WORKSTATION' + ('  [SIMULATION]' if model.demo else '  [LOCAL / IMPORTED]'), 'bold'),
+    mode = 'SIMULATION' if model.demo else 'MANUAL PBS' if model.manual_pbs and not model.snapshot else 'LOCAL / IMPORTED'
+    prefix = [('GF / HPC WORKSTATION  [' + mode + ']', 'bold'),
               (f'OBSERVED: RUN {running}  QUEUED {queued}  FINISHED {finished} | REVIEW {review}  UNKNOWN {unknown}' if width >= 80 else
                f'OBSERVED: RUN {running} QUEUED {queued} FINISHED {finished} | REV {review} UNK {unknown}', 'bold'),
               (source, 'normal'), (issue_label, 'warning' if model.issues else 'normal'),
@@ -764,7 +826,8 @@ def render_lines(model, height, width):
         prefix.insert(-1, (f'{model.page.upper()} [{group}] {len(model.visible_jobs())}/{len(model.rows)}' +
                           (' | F view | / search' if model.page == 'Jobs' else ' | / search'), 'bold'))
     actions = {
-        'Jobs': 'F view | / search | Enter details | Arrows/Pg | Esc',
+        'Jobs': ('F view | / search | P query one | Enter details | Esc' if model.can_query() else
+                 'F view | / search | Enter details | Arrows/Pg | Esc'),
         'Recovery': '/ search | Enter review | Arrows/Pg | Esc',
         'New job': 'V review | Enter edit | Arrows/Pg move | Esc back',
         'Review': 'S submit | Arrows/Pg scroll | Esc back',
@@ -775,7 +838,8 @@ def render_lines(model, height, width):
         'History': 'H history | / search | Arrows/Pg scroll | Esc back',
     }
     tail = [(c,'normal') for c in context[:3]] + [(model.notice,'warning'),
-            ('N new | R reload | O import | I issues | L result | Q quit', 'bold'),
+            ('N new | R query | O import | I issues | L result | Q quit' if model.can_query() else
+             'N new | R reload | O import | I issues | L result | Q quit', 'bold'),
             (actions.get(model.page, 'Arrows/Pg scroll | Esc back'), 'normal')]
     count = max(1,height-len(prefix)-len(tail)-1)
     selectable = model.page in ('Jobs','Recovery','New job','Files','Presets','Preset edit')
@@ -847,7 +911,11 @@ def run_terminal(model):
                         label = updated
             h,w=screen.getmaxyx()
             if (h<18 or w<60) and key not in ('q','Q'): continue
-            if not model.handle(keys.get(key,key),ask): return 0
+            action = keys.get(key, key)
+            if model.can_query() and action in ('r','R','p','P'):
+                model.notice = 'Requesting bounded PBS status; no job changes. Ctrl-C interrupts.'
+                draw()
+            if not model.handle(action,ask): return 0
     try:
         return curses.wrapper(session)
     except KeyboardInterrupt:
@@ -856,10 +924,13 @@ def run_terminal(model):
         raise ValueError(f'Terminal could not initialise: {exc}') from exc
 
 
-def launch(engine, *, demo=False, snapshot=None):
+def launch(engine, *, demo=False, snapshot=None, manual_pbs=False):
+    if demo and manual_pbs:
+        raise ValueError('Simulation cannot enable native PBS queries')
     if not demo:
         cli, manager, settings = engine.build_app()
-        return run_terminal(Workstation(engine,manager,cli.preset_manager,settings,Path.cwd(),snapshot))
+        return run_terminal(Workstation(engine,manager,cli.preset_manager,settings,Path.cwd(),snapshot,
+                                        manual_pbs=manual_pbs))
     # No real user paths or scheduler, even when Submit is selected in demo.
     with tempfile.TemporaryDirectory(prefix='gf-demo-') as name:
         root=Path(name); work=root/'jobs'; work.mkdir(); bin_dir=root/'bin'

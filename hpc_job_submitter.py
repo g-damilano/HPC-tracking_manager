@@ -96,6 +96,8 @@ USAGE_TEXT = textwrap.dedent(
                     open the persistent terminal workstation
             {BLUE}--dashboard-demo{NC}
                     open the workstation with disposable simulated jobs
+            {BLUE}--dashboard-pbs{NC}
+                    opt in to manual read-only PBS status (site qualification required)
             {BLUE}--status{NC} [PBS JSON snapshot]
                     correlate local attempts with an imported snapshot (no live query)
             {BLUE}-r{NC}, {BLUE}--dry-run{NC}
@@ -1170,12 +1172,13 @@ def build_app() -> Tuple[GaussianJobCLI, GaussianJobManager, SubmitSettings]:
 
 
 def main(argv: Sequence[str]) -> int:
-    if argv and argv[0] in ("--dashboard", "--dashboard-demo"):
+    if argv and argv[0] in ("--dashboard", "--dashboard-demo", "--dashboard-pbs"):
         from workstation import launch
-        if len(argv) > 2 or (argv[0] == "--dashboard-demo" and len(argv) != 1):
-            raise ValueError("Use --dashboard [PBS_JSON_FILE] or --dashboard-demo")
+        if len(argv) > 2 or (argv[0] != "--dashboard" and len(argv) != 1):
+            raise ValueError("Use --dashboard [PBS_JSON_FILE], --dashboard-demo or --dashboard-pbs")
         return launch(sys.modules[__name__], demo=argv[0] == "--dashboard-demo",
-                      snapshot=Path(argv[1]) if len(argv) == 2 else None)
+                      snapshot=Path(argv[1]) if len(argv) == 2 else None,
+                      manual_pbs=argv[0] == "--dashboard-pbs")
     if argv and argv[0] == "--status":
         if len(argv) != 2:
             raise ValueError("Use --status PBS_JSON_FILE as a separate command")

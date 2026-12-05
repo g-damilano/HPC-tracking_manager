@@ -123,3 +123,6 @@ See [HPC-WS-W03-R01](receipts/2026-12-04-workstation-w03-r01.md). In-session con
 
 ## W03-R02 recovery workflow checkpoint
 See [HPC-WS-W03-R02](receipts/2026-12-04-workstation-w03-r02.md). Preserve W03-R01 management. Read-only review reason, actionable detail and exact-ID legacy-log candidate comparison implemented, with stale-evidence refusal and persistent recovery warning. Complete candidate replay 165/165, including extended actual packaged terminal session. Native live status, accounting/identity, actual guard/history reconciliation and human task acceptance remain open. Next prioritize authorized native evidence or a fake-transport opt-in adapter, then W04; no live operation authorized.
+
+## W02-R02 checkpoint
+See [HPC-WS-W02-R02](receipts/2026-12-05-workstation-w02-r02.md). W03 was already implemented in the current parent; preserve it. Manual bounded PBS status adapter and dashboard integration implemented, tested only with fake transports. 189 distinct final methods passed across interrupted discovery and separate terminal/target replays. Next qualify intended site and user tasks under N1–N5/W04; no live action authorized.
