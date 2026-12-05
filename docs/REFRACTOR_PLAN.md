@@ -129,3 +129,6 @@ See [HPC-WS-W02-R02](receipts/2026-12-05-workstation-w02-r02.md). W03 was alread
 
 ## W04-R01 preflight checkpoint
 See [HPC-WS-W04-R01](receipts/2026-12-05-workstation-w04-r01.md) and [operator guide](../NATIVE_PREFLIGHT.md). W02-R02 runtime and inherited tests unchanged; independent no-scheduler native preflight implemented and 18 focused controls passed. Prior 189 distinct split-run controls are not new execution evidence. N1–N5 and actual user/host acceptance remain held. Obtain intended site evidence rather than expanding disconnected features.
+
+## W04-R02 exact replay checkpoint
+See [HPC-WS-W04-R02](receipts/2026-12-05-workstation-w04-r02.md). Complete current local materialization, matching executable and uninterrupted integrated offline regression resolved: 207/207 including preflight and actual packaged terminal tests. No runtime change. The current source and evidence manifest support recovery; the operator demo acceptance guide supports human evaluation. Intended host, N1–N5 and actual human task acceptance remain held. Do not create new features or repeat qualification without new evidence.

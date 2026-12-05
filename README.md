@@ -253,3 +253,7 @@ Exact final source: 189 distinct passing test methods across final interrupted d
 Use `python3 tools/site_preflight.py` on the intended login host to collect scoped runtime, terminal and PATH evidence without executing scheduler commands. Optional package pin/manifest checks, disposable storage probes and aggregate inspection of existing PBS JSON are described in the [operator guide](NATIVE_PREFLIGHT.md). Review the output privately. N1–N5 remain held; the collector does not establish site compatibility, job identity, crash durability or authorize native operations.
 
 The standalone preflight passed 18 focused tests. The workstation runtime and previous 189 distinct split-run test results remain unchanged historical evidence; no complete new runtime replay asserted. See [W04-R01 receipt](docs/receipts/2026-12-05-workstation-w04-r01.md) and [raw logs](docs/evidence/w04-r01-raw-logs.tar.xz).
+
+### W04-R02 integrated replay and demo
+
+The exact W04-R01 source/test set was recovered locally without runtime changes. Complete uninterrupted discovery 201/201 and separate target contracts 6/6 passed (207/207). The rebuilt standalone matches the previous W02-R02 SHA-256 pin. Use the [operator demo acceptance guide](DEMO_ACCEPTANCE.md) to exercise the integrated tasks with disposable data. Native host and actual user acceptance remain held. See [W04-R02 receipt](docs/receipts/2026-12-05-workstation-w04-r02.md), [verified manifest](docs/evidence/w04-r02-verified-manifest.json) and [raw regression](docs/evidence/w04-r02-regression.tar.xz).

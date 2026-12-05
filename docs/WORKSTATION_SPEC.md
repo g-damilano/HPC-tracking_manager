@@ -79,3 +79,7 @@ Preserve all W03 management and recovery functions. An explicit --dashboard-pbs 
 ## W04-R01 qualification evidence boundary (2026-12-05)
 
 The runtime remains the W02-R02 candidate. W04 now includes a separate [operator preflight](../NATIVE_PREFLIGHT.md) for Python/terminal, executable identity and local syntax, explicitly selected disposable storage checks and supplied PBS snapshot shape. No scheduler process is invoked. Reports retain all native gates as HOLD; they do not authorize installation or real jobs. No runtime functionality changes. The next dependency is actual intended-site evidence and human task validation. See [W04-R01 receipt](receipts/2026-12-05-workstation-w04-r01.md).
+
+## W04-R02 complete offline replay (2026-12-05)
+
+No runtime change. All 28 exact source/test files were recovered and the matching standalone executable rebuilt. Uninterrupted 201-test discovery and six target contracts passed; no failures or skips. The previous complete-replay hold is closed for this offline source. Use the [operator demo acceptance guide](../DEMO_ACCEPTANCE.md) for five integrated user tasks. Keep actual human usability and native N1–N5 separate from functional evidence. See [receipt](receipts/2026-12-05-workstation-w04-r02.md).
